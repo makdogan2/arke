@@ -178,6 +178,7 @@ class Arke0(nn.Module):
         up to rounding; in bf16 that rounding can change which token is sampled, so it is off by default
         and the same seed keeps giving the same text. It applies while the sequence fits in block_size:
         once the window slides, every token's position changes and the whole window is computed again."""
+        assert not self.training, "call model.eval() before generate(): dropout would stay on while sampling"
         done = torch.zeros(idx.size(0), dtype=torch.bool, device=idx.device)   # one flag per row
         caches = [{} for _ in self.blocks] if kv_cache else None    # one table of keys and values per block
         n_cached = 0                                                 # how many positions are in the tables
@@ -198,7 +199,7 @@ class Arke0(nn.Module):
                 logits = logits.scatter(1, idx_kirp, seen)   # a token seen twice gets the same value twice: penalized once
             logits = logits / temperature
             if top_k is not None:
-                v, _ = torch.topk(logits, top_k)
+                v, _ = torch.topk(logits, min(top_k, logits.size(-1)))   # a k above the vocabulary keeps every token
                 logits[logits < v[:, [-1]]] = -float('inf')
             if top_p is not None:
                 sorted_logits, order = torch.sort(logits, dim=-1, descending=True)

@@ -71,6 +71,14 @@ def read_choices(name, n):
     return pairs, choices
 
 if args.score:
+    # the files --score reads: a missing one gets one sentence here, not a traceback further down
+    if not (out / "key.json").exists():
+        parser.error(f"{out / 'key.json'} is not on disk: --score counts the choices of pairs this script wrote. "
+                     "Write the pairs first (without --score), or pass the --out folder they are in")
+    for name in (args.choices, args.agree):
+        if name is not None and not (out / name).exists():
+            parser.error(f"{out / name} is not on disk: --choices and --agree name a file in the --out folder, "
+                         "next to key.json")
     key = json.loads((out / "key.json").read_text(encoding="utf-8"))
     pairs, choices = read_choices(args.choices, len(key["pairs"]))
     print(f"{key['name']}: first = {label(key['first'])}, second = {label(key['second'])} ({args.choices})")
@@ -93,11 +101,19 @@ if args.score:
               f"where both picked a side, the same side in {sum(a == b for a, b in both)}/{len(both)}")
     sys.exit()
 
-if (out / "pairs.txt").exists():
-    sys.exit(f"{out / 'pairs.txt'} already exists: it may hold your choices. Move it or pass another --out.")
+# pairs.txt may hold choices, and every choices file in this folder is scored against key.json: a new key.json
+# would count old choices for the wrong settings without any error. So a new comparison gets its own folder.
+for name in ("pairs.txt", "key.json"):
+    if (out / name).exists():
+        parser.error(f"{out / name} already exists: it belongs to a comparison that may not be scored yet. "
+                     "Pass another --out for the new pairs, e.g. --out runs/blind2")
 for s in (args.first, args.second):
     if s[0] <= 0 or s[1] < 0 or not 0 <= s[2] <= 1 or s[3] < 0:
         parser.error("a setting needs temperature > 0, top_k >= 0, top_p between 0 and 1 and repetition_penalty >= 0")
+if args.n < 1:
+    parser.error("--n must be at least 1: it is the number of pairs to write")
+if args.tokens < 1:
+    parser.error("--tokens must be at least 1: it is the most new tokens a continuation can get")
 device = "cuda"
 ckpt = torch.load(ROOT / f"{args.name}.pt", map_location="cpu", weights_only=True)   # only plain data, never code
 model = Arke0(Config(**ckpt["config"])).to(device)

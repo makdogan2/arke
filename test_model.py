@@ -6,6 +6,7 @@ A tiny untrained model on the CPU; the whole file runs in a few seconds.
 import math
 import unittest
 from dataclasses import replace
+from unittest import mock
 import torch
 from model import Arke0, Config
 
@@ -16,6 +17,17 @@ def make_model(seed=0):
     torch.manual_seed(seed)
     model = Arke0(CFG)
     model.eval()
+    return model
+
+
+def make_sharp_model():
+    """A model with every parameter drawn with std 0.5: matrices, gains and biases. With the initial values
+    (gain 1, bias 0, matrices at std 0.02) the two LayerNorms of a block could be swapped without changing a
+    number, and attention looks at every position about equally, so a mistake there barely moves the logits."""
+    model = make_model()
+    with torch.no_grad():
+        for p in model.parameters():
+            p.normal_(0, 0.5)
     return model
 
 
@@ -38,6 +50,57 @@ def greedy(model, idx, n):
         nxt = all_logits(model, window)[:, -1, :].argmax(dim=-1, keepdim=True)
         idx = torch.cat((idx, nxt), dim=1)
     return idx
+
+
+def layer_norm(x, gain, bias):
+    """LayerNorm written out: every vector gets mean 0 and variance 1, then its gain and its bias."""
+    mean = x.mean(dim=-1, keepdim=True)
+    variance = ((x - mean) ** 2).mean(dim=-1, keepdim=True)
+    return (x - mean) / torch.sqrt(variance + 1e-5) * gain + bias
+
+
+def plain_logits(sd, idx):
+    """The reference for forward: the logits of every position, (B, T, vocab), computed step by step from the
+    tensors of a state_dict. It shares no code with model.py, only the names of the weights."""
+    T = idx.size(1)
+    C = CFG.n_embd
+    size = C // CFG.n_head                                         # how many numbers of a vector each head gets
+    may_look = torch.tril(torch.ones(T, T, dtype=torch.bool))      # row t is True at the positions 0 .. t
+    x = sd["tok_emb.weight"][idx] + sd["pos_emb.weight"][:T]       # token vector + position vector, (B, T, C)
+    for layer in range(CFG.n_layer):
+        name = f"blocks.{layer}."
+        # attention reads the normalized x (pre-norm); what it returns is added to x
+        normed = layer_norm(x, sd[name + "ln1.weight"], sd[name + "ln1.bias"])
+        qkv = normed @ sd[name + "attn.qkv.weight"].T              # (B, T, 3C): query, key and value side by side
+        q, k, v = qkv[:, :, :C], qkv[:, :, C:2 * C], qkv[:, :, 2 * C:]
+        heads = []
+        for h in range(CFG.n_head):
+            part = slice(h * size, (h + 1) * size)                 # this head's part of every vector
+            scores = q[:, :, part] @ k[:, :, part].transpose(1, 2) / math.sqrt(size)     # (B, T, T)
+            scores = scores.masked_fill(~may_look, -float("inf"))  # a position never looks at later ones
+            heads.append(torch.softmax(scores, dim=-1) @ v[:, :, part])
+        x = x + torch.cat(heads, dim=-1) @ sd[name + "attn.proj.weight"].T
+        # the feed-forward layer in the same way: C -> 4C numbers, GELU, back to C numbers
+        normed = layer_norm(x, sd[name + "ln2.weight"], sd[name + "ln2.bias"])
+        hidden = normed @ sd[name + "ff.net.0.weight"].T + sd[name + "ff.net.0.bias"]
+        hidden = 0.5 * hidden * (1 + torch.erf(hidden / math.sqrt(2)))                   # GELU
+        x = x + hidden @ sd[name + "ff.net.2.weight"].T + sd[name + "ff.net.2.bias"]
+    x = layer_norm(x, sd["ln_f.weight"], sd["ln_f.bias"])
+    return x @ sd["tok_emb.weight"].T                              # weight tying: the output layer is the token table
+
+
+def sampling_probs(model, idx, **sampling):
+    """The probabilities generate draws the first new token from, (B, vocab): what it hands to
+    torch.multinomial. The draw itself is replaced by "take the most likely token", so nothing is random."""
+    handed = []
+
+    def fake_multinomial(probs, num_samples):
+        handed.append(probs.clone())
+        return probs.argmax(dim=-1, keepdim=True)
+
+    with mock.patch("torch.multinomial", fake_multinomial):
+        model.generate(idx, 1, **sampling)
+    return handed[0]
 
 
 class TestForward(unittest.TestCase):
@@ -70,6 +133,38 @@ class TestForward(unittest.TestCase):
         self.assertTrue(torch.equal(before[:, :6], after[:, :6]))       # positions 0-5 never saw token 6
         self.assertFalse(torch.allclose(before[:, 6:], after[:, 6:]))   # position 6 and later did
 
+    def test_logits_match_the_computation_written_out(self):
+        # The other tests compare model.py with itself (forward with forward_cached, generate with a loop
+        # around forward): a change made to all of its paths at once passes them, but not this one.
+        model = make_sharp_model()
+        idx = prompt(2, 12)
+        diff = (all_logits(model, idx) - plain_logits(model.state_dict(), idx)).abs().max().item()
+        self.assertLess(diff, 1e-4)
+
+    def test_loss_is_the_mean_of_minus_log_probability_of_each_target(self):
+        model = make_sharp_model()            # a wrong pairing moves its loss more than an untrained model's
+        targets = prompt(3, 10, seed=2)
+        with torch.no_grad():
+            logits, loss = model(self.idx, targets=targets)
+        total = 0.0
+        for row in range(3):
+            for t in range(10):
+                log_probs = torch.log_softmax(logits[row, t], dim=-1)     # (vocab,): what position t predicts
+                total += -log_probs[targets[row, t]].item()               # the entry of its own target
+        self.assertAlmostEqual(loss.item(), total / 30, places=4)
+
+    def test_state_dict_holds_exactly_these_names(self):
+        # Checkpoints are loaded by these names, and arke_np.py looks the weights up by them. A renamed layer
+        # or one more entry (the "causal" table, if it lost persistent=False) would stop every checkpoint
+        # written so far from loading. Change this list only together with a deliberate change of the model.
+        in_a_block = ["ln1.weight", "ln1.bias", "attn.qkv.weight", "attn.proj.weight", "ln2.weight", "ln2.bias",
+                      "ff.net.0.weight", "ff.net.0.bias", "ff.net.2.weight", "ff.net.2.bias"]
+        want = {"tok_emb.weight", "pos_emb.weight", "ln_f.weight", "ln_f.bias", "head.weight"}
+        for layer in range(CFG.n_layer):
+            for name in in_a_block:
+                want.add(f"blocks.{layer}.{name}")
+        self.assertEqual(set(self.model.state_dict()), want)
+
 
 class TestGenerate(unittest.TestCase):
     def setUp(self):
@@ -89,6 +184,22 @@ class TestGenerate(unittest.TestCase):
         torch.manual_seed(7)
         second = self.model.generate(self.idx, 10, temperature=0.8, top_k=20)
         self.assertTrue(torch.equal(first, second))
+
+    def test_a_model_in_train_mode_is_refused(self):
+        self.model.train()                    # the mode a model is in until eval() is called
+        with self.assertRaises(AssertionError) as caught:
+            self.model.generate(self.idx, 1)
+        self.assertIn("model.eval()", str(caught.exception))
+
+    def test_top_k_above_the_vocabulary_keeps_every_token(self):
+        torch.manual_seed(7)
+        everything = self.model.generate(self.idx, 10)
+        torch.manual_seed(7)
+        out = self.model.generate(self.idx, 10, top_k=CFG.vocab_size + 1)
+        self.assertTrue(torch.equal(out, everything))
+        # the same tokens could be luck; the probabilities they were drawn from are equal too
+        self.assertTrue(torch.equal(sampling_probs(self.model, self.idx, top_k=CFG.vocab_size + 1),
+                                    sampling_probs(self.model, self.idx)))
 
     def test_top_k_1_is_greedy(self):
         out = self.model.generate(self.idx, 8, top_k=1)
@@ -154,6 +265,72 @@ class TestGenerate(unittest.TestCase):
                 scores[row, token] = s / penalty if s > 0 else s * penalty
         out = self.model.generate(self.idx, 1, top_k=1, repetition_penalty=penalty)
         self.assertTrue(torch.equal(out[:, -1], scores.argmax(dim=-1)))
+
+
+class TestSamplingRules(unittest.TestCase):
+    """What temperature, top_k, top_p and the repetition penalty do to scores chosen by hand, at settings
+    that are not greedy: the exact probabilities the next token is drawn from. forward is replaced and
+    gives every row the same four scores, as if the vocabulary had four tokens."""
+
+    def setUp(self):
+        self.model = make_model()
+        # The tokens 0, 1, 2, 3 get the probabilities 0.15, 0.5, 0.05, 0.3. They are not in order, so a
+        # rule that keeps the first tokens instead of the most likely ones gives other numbers.
+        self.fix_scores([math.log(0.15), math.log(0.5), math.log(0.05), math.log(0.3)])
+
+    def fix_scores(self, scores):
+        fixed = torch.tensor(scores)
+        self.model.forward = lambda idx, targets=None: (fixed.repeat(idx.size(0), 1, 1), None)
+
+    def probs(self, seen=(0,), **sampling):
+        """The four probabilities for one row whose prompt is the tokens in `seen`."""
+        return sampling_probs(self.model, torch.tensor([list(seen)]), **sampling)[0].tolist()
+
+    def assert_probs(self, got, want):
+        self.assertEqual(len(got), len(want))
+        for g, w in zip(got, want):
+            self.assertAlmostEqual(g, w, places=5)
+
+    def test_without_options_the_probabilities_are_the_softmax_of_the_scores(self):
+        self.assert_probs(self.probs(), [0.15, 0.5, 0.05, 0.3])
+
+    def test_temperature_divides_the_scores(self):
+        # dividing a logarithm by 0.5 squares the probability: 0.0225, 0.25, 0.0025, 0.09, together 0.365
+        self.assert_probs(self.probs(temperature=0.5), [0.0225 / 0.365, 0.25 / 0.365, 0.0025 / 0.365, 0.09 / 0.365])
+
+    def test_top_k_keeps_the_k_most_likely_tokens(self):
+        # tokens 1 and 3 stay and share everything: 0.5 / 0.8 and 0.3 / 0.8
+        self.assert_probs(self.probs(top_k=2), [0.0, 0.625, 0.0, 0.375])
+
+    def test_top_p_keeps_the_token_that_crosses_the_threshold(self):
+        # 0.5 alone is below 0.75; the next token brings the sum to 0.8, so it is needed and stays
+        self.assert_probs(self.probs(top_p=0.75), [0.0, 0.625, 0.0, 0.375])
+        # 0.9 needs three tokens (0.5 + 0.3 + 0.15 = 0.95): only the least likely one is cut
+        self.assert_probs(self.probs(top_p=0.9), [0.15 / 0.95, 0.5 / 0.95, 0.0, 0.3 / 0.95])
+
+    def test_top_p_counts_the_probabilities_after_temperature(self):
+        # at temperature 0.5 the two most likely tokens already hold (0.25 + 0.09) / 0.365 = 0.93 of the total
+        self.assert_probs(self.probs(temperature=0.5, top_p=0.9), [0.0, 0.25 / 0.34, 0.0, 0.09 / 0.34])
+
+    def test_top_p_counts_the_probabilities_after_top_k(self):
+        # top_k=3 cuts the 0.05 token first; of the 0.95 that is left the two most likely tokens hold
+        # 0.8 / 0.95 = 0.84, enough for 0.82. Counted before that cut they hold 0.8 and a third token would stay.
+        self.assert_probs(self.probs(top_k=3, top_p=0.82), [0.0, 0.625, 0.0, 0.375])
+
+    def test_repetition_penalty_lowers_a_seen_token_whatever_the_sign_of_its_score(self):
+        self.fix_scores([2.0, 1.0, -1.0, 0.0])
+        # Tokens 1 and 2 are in the prompt (token 1 twice: it is still penalized once). With penalty 2 the
+        # positive score 1.0 is divided (0.5) and the negative score -1.0 is multiplied (-2.0).
+        weights = [math.exp(2.0), math.exp(0.5), math.exp(-2.0), math.exp(0.0)]
+        self.assert_probs(self.probs(seen=(1, 2, 1), repetition_penalty=2.0), [w / sum(weights) for w in weights])
+
+    def test_repetition_penalty_looks_only_at_the_context_window(self):
+        self.fix_scores([2.0, 1.0, -1.0, 0.0])
+        # One token more than block_size: token 1 at the start has left the window and keeps its score 1.0.
+        # Token 2 fills the window and is penalized (-2.0).
+        weights = [math.exp(2.0), math.exp(1.0), math.exp(-2.0), math.exp(0.0)]
+        self.assert_probs(self.probs(seen=[1] + [2] * CFG.block_size, repetition_penalty=2.0),
+                          [w / sum(weights) for w in weights])
 
 
 class TestKVCache(unittest.TestCase):

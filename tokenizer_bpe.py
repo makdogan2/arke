@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers, decoders, trainers
@@ -8,6 +9,18 @@ TOKENIZER_FILE = ROOT / "data" / "bpe_8192.json"
 OUT = ROOT / "data" / "bpe.pt"
 VOCAB_SIZE = 8192
 EOT = "<|endoftext|>"   # document separator written by data_download.py
+
+parser = argparse.ArgumentParser(
+    description="The earlier pipeline (vocab 8192): data/mix.txt -> data/bpe_8192.json + data/bpe.pt")
+parser.add_argument("--overwrite", action="store_true",
+                    help="build data/bpe.pt again although it is on disk; it is replaced "
+                         "(data/bpe_8192.json is loaded if it is on disk, not trained again)")
+args = parser.parse_args()
+# data/bpe.pt is what arke0_bpe.pt and the old size experiment were trained on, and it is not in git.
+# A new one has the same tokens only while data/mix.txt and data/bpe_8192.json are unchanged, so stop here.
+if OUT.exists() and not args.overwrite:
+    parser.error("data/bpe.pt is already on disk and this run would replace it: "
+                 "pass --overwrite to build it again")
 
 text = CORPUS.read_text(encoding="utf-8")
 

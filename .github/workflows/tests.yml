@@ -27,4 +27,9 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Run the tests
-        run: python -m unittest test_clean test_model test_train test_cli
+        run: python -m unittest test_clean test_model test_train test_cli test_prep
+
+      # arke_np.py is the forward pass in plain NumPy; the script exits with an error
+      # if one of its functions differs from PyTorch by more than its limit
+      - name: Compare arke_np.py with PyTorch
+        run: python check_np.py

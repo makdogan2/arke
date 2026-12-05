@@ -69,9 +69,10 @@ Work is saved in small shards, so after a crash the same command continues where
 .venv\Scripts\python.exe train.py --name arke1      # train -> arke1.pt (best val), arke1_last.pt, runs/arke1.json
 .venv\Scripts\python.exe train.py --name arke1 --resume   # continue an interrupted run
 .venv\Scripts\python.exe sample.py --name arke1     # generate text from the checkpoint
-.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli   # tests: cleaning rules, model and generate, checkpoint guard, command lines
+.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep   # tests: cleaning rules, model and generate, checkpoint guard and learning rate, command lines, data pipeline
+.venv\Scripts\python.exe check_np.py               # arke_np.py (forward pass in plain NumPy) against PyTorch
 .venv\Scripts\python.exe quantize.py --scheme asym  # fake quantization at 16/8/4/2 bits -> loss table
-.venv\Scripts\python.exe quantize.py --scheme asym --bits 16 4 --packed --save arke0_web_q4.pt
+.venv\Scripts\python.exe quantize.py --scheme asym --bits 16 4 --packed --save arke0_web_q4.pt   # refused if that file is on disk: delete or rename it first
 .venv\Scripts\python.exe quantize.py --load arke0_web_q4.pt   # measure the 4-bit file alone
 .venv\Scripts\python.exe quantize.py --name arke0_clean_last --bits 16 --data data/v2   # full val loss
 .venv\Scripts\python.exe sample_stats.py            # cleaned-away whitespace and repetition, in 500 samples per model
@@ -91,7 +92,8 @@ Work is saved in small shards, so after a crash the same command continues where
     so models trained with different context lengths can be compared on the same windows.
 
 - `data_prep.py --smoke` runs the whole pipeline on ~20 MB per source into `data/prep_smoke/`
-  in a few minutes; progress goes to `logs/data_prep.log`.
+  in a few minutes; progress goes to `logs/data_prep_smoke.log` (`logs/data_prep.log` for the full
+  run, `logs/data_prep_<out>.log` with `--out`).
 - `train.py` options: model size (`--n_layer --n_embd --n_head`), `--data <folder>`, `--max-iters`,
   `--eval-every`, `--save-every`, `--seed`, `--no-compile`, `--deterministic`. `--block_size` (default
   256) and `--batch_size` (default 64) set the window length and windows per step; keep their product
@@ -116,7 +118,8 @@ Work is saved in small shards, so after a crash the same command continues where
   Which one is A is random per pair and kept in `key.json`.
   A reader writes A, B or = for every pair; `--score` counts the wins per language with a two-sided
   sign test. `--choices` scores another filled copy (say, an LLM judge's) and `--agree` counts how
-  often two judges chose the same.
+  often two judges chose the same. A folder that already holds a `pairs.txt` or a `key.json` is
+  never written to again: a new comparison gets its own `--out`.
 - A checkpoint stores the model config, optimizer state, schedule, data folder and random number
   generator states: `sample.py` rebuilds the exact architecture, and `--resume` continues with the
   same training batches as an uninterrupted run. The losses match only closely, not exactly: GPU
@@ -607,13 +610,16 @@ data_download.py   Wikipedia download -> data/mix.txt
 data_prep.py       resumable data pipeline: download, clean, dedup, tokenizer, train/val .bin
 textclean.py       cleaning and filtering rules shared by the data scripts
 test_clean.py      tests for textclean.py
+test_prep.py       tests for data_prep.py: continuing after a crash, duplicates, the tokenizer stamp (temp folder, no download)
 model.py           Config dataclass + transformer (Arke0); generate with an optional KV cache
-test_model.py      tests for model.py: forward, generate, the KV cache (tiny model, CPU)
+test_model.py      tests for model.py: forward, the sampling rules, generate, the KV cache (tiny model, CPU)
 train.py           training loop: memmap data, torch.compile, checkpoints + resume
-test_train.py      tests for train.py's checkpoint guard
+test_train.py      tests for train.py's checkpoint guard and learning-rate schedule
+arke_np.py         the forward pass, KV cache and sampling in plain NumPy (a step toward inference in C)
+check_np.py        compares arke_np.py with PyTorch on random numbers; fails if they differ
 test_cli.py        tests for the scripts' command lines: --help works, arguments that cannot work are refused
 requirements.txt   the packages the code imports, at the versions the results were produced with
-.github/           workflows/tests.yml: GitHub Actions runs the tests at every push (Windows, CPU build of PyTorch)
+.github/           workflows/tests.yml: GitHub Actions runs the tests and check_np.py at every push (Windows, CPU build of PyTorch)
 sample.py          text generation
 quantize.py        quantization from scratch: 8/4/2-bit loss table, 4-bit packing, --save / --load
 sample_stats.py    counts cleaned-away whitespace and repetition in generated samples, compares checkpoints
@@ -622,7 +628,7 @@ plot_scaling.py    plots the model size experiment from the runs/<name>.json log
 docs/scaling.png   the figure plot_scaling.py draws, shown in Model size
 plot_seq_warmup.py plots the sequence length warmup experiment into docs/seq_warmup.png
 count_junk.py      measures leftover junk (CSS, category lines, references) in the corpus
-tokenizer_bpe.py   earlier pipeline: BPE tokenizer + data/bpe.pt (vocab 8192)
+tokenizer_bpe.py   earlier pipeline: BPE tokenizer + data/bpe.pt (vocab 8192); --overwrite to replace an existing bpe.pt
 experiments/       learning-phase scripts: char tokenizer, BPE from scratch, attention, quantization and packing demos,
                    pre-tokenizer comparison (pretok_compare.py), KV cache on one attention layer (kv_cache_demo.py)
 ```

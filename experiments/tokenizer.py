@@ -1,5 +1,6 @@
 from collections import Counter
 from pathlib import Path
+import sys
 import torch
 
 KOK = Path(__file__).parent.parent        # repo root
@@ -15,6 +16,10 @@ ZORUNLU = set(
     "0123456789"
     " \n.,;:!?'\"()-–—/%&*+=[]{}<>@#$_"
 )  
+
+# data/char.pt is not in git and torch.save at the end replaces it: stop before the work unless --overwrite is given
+if CIKTI.exists() and "--overwrite" not in sys.argv:
+    sys.exit("data/char.pt is already on disk and this run would replace it: pass --overwrite to build it again")
 
 metin = open(MIX, encoding="utf-8").read()
 sayac = Counter(metin)

@@ -38,7 +38,9 @@ device = ("cuda" if torch.cuda.is_available()
           else "mps" if torch.backends.mps.is_available()
           else "cpu")
 
-ckpt = torch.load(CKPT, map_location=device, weights_only=True)
+# load to the CPU: the file also holds the optimizer's state, which sampling never uses and which would
+# otherwise sit on the GPU next to the model; load_state_dict below copies the weights to the device
+ckpt = torch.load(CKPT, map_location="cpu", weights_only=True)
 
 # Rebuild the exact architecture the checkpoint was trained with
 cfg = Config(**ckpt["config"])

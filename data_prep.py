@@ -158,14 +158,15 @@ def stage_clean(work, scale, wiki_docs):
     clean_dir.mkdir(parents=True, exist_ok=True)
     state = load_state(work)
 
-    # Wikipedia: already downloaded, cut into fixed slices
-    if not shard_names(state, "wiki"):
-        docs = WIKI.read_text(encoding="utf-8").split(EOT)[:wiki_docs]
-        tasks = [dict(src="wiki", texts=docs[i:i + WIKI_SHARD_DOCS], path=None, rg=None,
-                      out=clean_dir / f"wiki-000-{i // WIKI_SHARD_DOCS:04d}.txt")
-                 for i in range(0, len(docs), WIKI_SHARD_DOCS)]
-        log.info(f"wiki: {len(docs):,} articles in {len(tasks)} shards")
-        run_tasks(work, state, tasks, "wiki")
+    # Wikipedia: already downloaded, cut into fixed slices. Like the web shards below, a slice is
+    # skipped only if it is in the state itself: after a crash the unfinished ones are cleaned.
+    docs = WIKI.read_text(encoding="utf-8").split(EOT)[:wiki_docs]
+    tasks = [dict(src="wiki", texts=docs[i:i + WIKI_SHARD_DOCS], path=None, rg=None,
+                  out=clean_dir / f"wiki-000-{i // WIKI_SHARD_DOCS:04d}.txt")
+             for i in range(0, len(docs), WIKI_SHARD_DOCS)
+             if f"wiki-000-{i // WIKI_SHARD_DOCS:04d}" not in state["shards"]]
+    log.info(f"wiki: {len(docs):,} articles, {len(tasks)} shards to clean")
+    run_tasks(work, state, tasks, "wiki")
     log.info(f"wiki: {mb(kept_bytes(state, 'wiki'))} kept")
 
     # web sources: one parquet file at a time until the byte target is reached
@@ -239,9 +240,21 @@ def doc_key(doc):
     """Exact-duplicate key: same text up to case and whitespace."""
     return hashlib.md5(" ".join(doc.lower().split()).encode("utf-8")).digest()
 
-def stage_tokenize(work, state, tok):
+def stage_tokenize(work, state, tok, tok_path):
     tok_dir = work / "tok"
     tok_dir.mkdir(exist_ok=True)
+    # All token files in this folder must come from one tokenizer. The stamp remembers which one (the
+    # md5 of its file): if the tokenizer file was replaced since, stop instead of mixing old and new ids.
+    stamp = tok_dir / "tokenizer.md5"
+    digest = hashlib.md5(tok_path.read_bytes()).hexdigest()
+    if not stamp.exists():
+        if any(tok_dir.glob("*.npy")):   # a folder from before the stamp existed: nothing to compare with
+            log.info(f"tokenize: {tok_dir} has token files but no stamp, taking them as made with {tok_path.name}")
+        write_atomic(stamp, digest)
+    elif stamp.read_text(encoding="utf-8") != digest:
+        log.error(f"{tok_dir} was made with another tokenizer than the current {tok_path.name}. "
+                  "Delete that folder and run again: every shard is then tokenized with the current one.")
+        raise SystemExit(1)
     eot = tok.token_to_id(EOT)
     assert tok.get_vocab_size() <= 2**16, "token ids must fit in uint16"
     seen, dups = set(), Counter()
@@ -252,7 +265,10 @@ def stage_tokenize(work, state, tok):
         keys = [doc_key(d) for d in docs]
         out = {s: tok_dir / f"{name}.{s}.npy" for s in ("train", "val")}
         if all(p.exists() for p in out.values()):
-            seen.update(keys)            # resume: only rebuild the dedup set
+            for key in keys:             # resume: rebuild the dedup set and count what this shard dropped
+                if key in seen:
+                    dups[state["shards"][name]["src"]] += 1
+                seen.add(key)
             continue
 
         keep = []
@@ -338,7 +354,7 @@ def main():
     try:
         state = stage_clean(work, scale, wiki_docs)
         tok = stage_tokenizer(work, state, tok_path, sample_bytes)
-        stage_tokenize(work, state, tok)
+        stage_tokenize(work, state, tok, tok_path)
         stage_bin(work, state, final, tok_path)
     except BaseException:
         log.exception("stopped with an error. Run the same command again to continue.")

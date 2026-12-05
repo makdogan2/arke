@@ -5,3 +5,8 @@ data/
 *.pt
 logs/
 runs/
+# a checkpoint train.py was still writing when it was stopped (<name>.tmp, same size as the checkpoint)
+*.tmp
+# profiler dumps
+*.out
+.DS_Store

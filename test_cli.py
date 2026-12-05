@@ -3,8 +3,12 @@
 Every script that takes arguments must answer --help, and arguments that cannot work must be refused
 with a message before anything is loaded. The scripts run as copies in an empty temporary folder:
 there are no data files and no checkpoints next to them, so whatever a script does, it cannot touch
-the real ones. (A script without arguments, such as tokenizer_bpe.py, starts working as soon as it
+the real ones. (A script without arguments, such as count_junk.py, starts working as soon as it
 runs. Never try --help on those in the repository itself.)
+
+Some scripts must also refuse to replace a file that is already on disk. For those cases the
+temporary folder gets a few empty files with the names in TAKEN; the scripts only look whether
+they are there.
 
     .venv\\Scripts\\python.exe -m unittest test_cli
 """
@@ -18,8 +22,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 SCRIPTS = ["train.py", "sample.py", "sample_stats.py", "quantize.py", "blind_pairs.py", "data_prep.py",
-           "data_download.py", "plot_scaling.py", "plot_seq_warmup.py"]     # the scripts that take arguments
+           "data_download.py", "plot_scaling.py", "plot_seq_warmup.py", "tokenizer_bpe.py"]     # the scripts that take arguments
 IMPORTED = ["model.py", "textclean.py"]                                      # what they import from the repo
+# empty files that are "already on disk" in the temporary folder, for the scripts that must not replace them
+TAKEN = ["taken.pt", "key.json", "taken/pairs.txt", "data/bpe.pt"]
 
 # script, arguments, a piece of the message the script must give
 REFUSED = [
@@ -34,6 +40,18 @@ REFUSED = [
     ("quantize.py", ["--load", "x.pt", "--packed"], "--load takes everything from the file"),
     ("quantize.py", ["--packed"], "--packed only does 4-bit asym"),
     ("quantize.py", ["--save", "x.pt"], "--save needs --packed"),
+    ("quantize.py", ["--bits", "12"], "--bits must be 16 (not quantized) or 2 to 8"),
+    ("quantize.py", ["--bits", "16", "1"], "--bits must be 16 (not quantized) or 2 to 8"),
+    ("quantize.py", ["--scheme", "asym", "--bits", "16", "4", "--packed", "--save", "taken.pt"],
+     "taken.pt is already on disk"),
+    ("quantize.py", ["--save", "taken.pt"], "--save needs --packed"),      # the older refusal still comes first
+    ("blind_pairs.py", ["--n", "0"], "--n must be at least 1"),
+    ("blind_pairs.py", ["--tokens", "0"], "--tokens must be at least 1"),
+    ("blind_pairs.py", ["--score"], "key.json is not on disk"),             # the default --out has no key.json
+    ("blind_pairs.py", ["--out", "."], "key.json already exists"),
+    ("blind_pairs.py", ["--out", "taken"], "pairs.txt already exists"),
+    ("blind_pairs.py", ["--score", "--out", ".", "--choices", "judge.txt"], "judge.txt is not on disk"),
+    ("tokenizer_bpe.py", [], "data/bpe.pt is already on disk"),
     ("data_prep.py", ["--smoke", "--out", "v2"], "--smoke writes to data/prep_smoke"),
 ]
 
@@ -46,6 +64,9 @@ class TestCommandLines(unittest.TestCase):
         folder = Path(cls.tmp.name)
         for name in SCRIPTS + IMPORTED + ["count_junk.py"]:
             shutil.copy(ROOT / name, folder / name)
+        for name in TAKEN:
+            (folder / name).parent.mkdir(exist_ok=True)      # "taken/pairs.txt" needs the folder "taken" first
+            (folder / name).touch()                          # an empty file with that name
 
         def run(call):
             script, args = call

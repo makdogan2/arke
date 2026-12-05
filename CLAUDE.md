@@ -35,12 +35,16 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   - always run Python as `.venv\Scripts\python.exe <script>`
   - install packages with `uv pip install <pkg>`
   - `requirements.txt` pins what the code imports (21 Nov): update it when a package is added or upgraded
-- `data/` and `*.pt` are gitignored.
+- `data/`, `*.pt`, `logs/`, `runs/`, `*.tmp` (a checkpoint train.py was still writing) and `*.out` are gitignored.
 
 ## Pipeline
 `data_prep.py` -> `train.py` -> `sample.py`; model in `model.py`, cleaning rules in `textclean.py`.
 - `data_prep.py`: Wikipedia (`data/mix.txt`) + FineWeb2-HQ TR + FineWeb-Edu EN, ~50/50 TR/EN.
-  Resumable (shards in `data/prep/`), log in `logs/data_prep.log`. Writes `data/train.bin`,
+  Resumable (shards in `data/prep/`), log in `logs/data_prep.log` (`data_prep_smoke.log` with `--smoke`,
+  `data_prep_<out>.log` with `--out`). Since 5 Dec a Wikipedia shard is skipped only if it is in
+  `state.json` itself (before, one finished shard made a resume skip the others), and
+  `prep/tok/tokenizer.md5` remembers which tokenizer made the token files: after a tokenizer swap the
+  run stops and asks for that folder to be deleted. Writes `data/train.bin`,
   `data/val.bin` (uint16), `data/meta.json` and the tokenizer `data/bpe_16384.json`.
   `--smoke` does a tiny run into `data/prep_smoke/`. `--out v2` writes into `data/v2/` instead.
 - Current data: `data/v2/` (since 2026-11-04: same sources, whitespace normalized by
@@ -57,10 +61,13 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   to the train.py before them.
 - Old pipeline (`data_download.py` -> `tokenizer_bpe.py` -> `data/bpe.pt`, vocab 8192) is what
   `arke0_bpe.pt` and the old size experiment (`runs/xs`, `s`, `m`, `l`) were trained on; the current train.py no longer reads it.
-  `tokenizer_bpe.py` takes no arguments and rewrites `data/bpe.pt` as soon as it runs. Never try
-  `--help` on a script without argparse (`tokenizer_bpe.py`, `count_junk.py`, `explore_batch.py`,
-  `embed_demo.py`): on 21 Nov that rewrote `data/bpe.pt` (same content: the step-0 losses of the four
-  24 Oct runs came out equal to their logs to six decimals).
+  `tokenizer_bpe.py` rewrites `data/bpe.pt`; since 5 Dec it stops when that file is on disk unless
+  `--overwrite` is given, and answers `--help`. Never try `--help` on a script without argparse:
+  `experiments/tokenizer.py` rewrites `data/char.pt` (5 Dec: it stops if the file is there, unless
+  `--overwrite`) and `experiments/bpe_demo_3.py` writes `data/merges.json` when it is missing;
+  `count_junk.py`, `explore_batch.py` and `embed_demo.py` only read and print. On 21 Nov a `--help`
+  rewrote `data/bpe.pt` (same content: the step-0 losses of the four 24 Oct runs came out equal to
+  their logs to six decimals).
 - `<|endoftext|>` is a special token (id 0) separating documents.
 - `Config` is a dataclass in `model.py`. Checkpoints store `asdict(cfg)`; `sample.py` rebuilds
   the architecture from the checkpoint, not from defaults.
@@ -72,17 +79,34 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   the recorded texts and numbers must stay reproducible. It stops applying once the sequence is longer
   than `block_size` (positions are absolute). `sample_stats.py --kv-cache` uses it: 49.6 s -> 7.1 s
   for 500 x 256 tokens, 12.5 GB -> 1.6 GB reserved. No gain for a single prompt.
-- Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli` (56 tests,
-  CPU, about 15 s). `test_model.py` covers `forward`, `generate` and the KV cache on a tiny untrained
-  model; `test_train.py` covers the checkpoint guard without data or GPU; `test_cli.py` (21 Nov) runs
-  the scripts' command lines (`--help`, refused arguments) as copies in an empty temp folder. Run
-  them after changing `model.py`, `train.py` or a script's arguments. GitHub Actions runs them at
-  every push and pull request (21 Nov; `.github/workflows/tests.yml`: Windows, CPU build of torch,
-  the packages of `requirements.txt`).
+- Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep`
+  (95 tests since 5 Dec, CPU, about 11 s on the Mac). `test_model.py` covers `forward` (also against
+  the same computation written out from the state_dict), the loss, the state_dict names, `generate`,
+  the sampling rules (the probabilities top_k / top_p / temperature / repetition penalty give on fixed
+  scores) and the KV cache on a tiny untrained model; `test_train.py` covers the checkpoint guard
+  without data or GPU and `get_lr` (taken out of train.py's text, train.py itself is not run);
+  `test_clean.py` every rule of `textclean.py`; `test_prep.py` (5 Dec) data_prep's resume, duplicate
+  filter and tokenizer stamp in a temp folder; `test_cli.py` (21 Nov) runs the scripts' command lines
+  (`--help`, refused arguments, files that must not be replaced) as copies in a temp folder. Run them
+  after changing `model.py`, `train.py`, `data_prep.py`, `textclean.py` or a script's arguments.
+  GitHub Actions runs them and `check_np.py` at every push and pull request (21 Nov;
+  `.github/workflows/tests.yml`: Windows, CPU build of torch, the packages of `requirements.txt`).
+  `check_np.py` in CI has not run yet: its limits (1e-5, sample 1e-2) were measured on the Mac with
+  torch 2.15, CI has torch 2.11.
+- `arke_np.py` (stage 5): the forward pass, the KV cache, `sample` and `generate` in plain NumPy, the
+  reference for the planned `arke.c`. `check_np.py` compares it with PyTorch on random numbers and,
+  since 5 Dec, exits with an error when a row is above its limit: run it after changing `model.py`'s
+  forward or `arke_np.py` (about 2 s, CPU, no checkpoint). `C.md` is the plan for learning C.
+- `generate` refuses a model in train mode (5 Dec: an assert; call `model.eval()` first, also for
+  dropout 0) and treats a `top_k` above the vocabulary as "keep every token".
 - `experiments/`: scripts from the learning phase (char tokenizer, BPE demos, attention). Not
   part of the pipeline; nothing imports them. `pretok_compare.py` (14 Nov) trains a GPT-2-rule and an
   apostrophe-aware tokenizer on the same sample into `runs/pretok/` and compares them on val text.
   `kv_cache_demo.py` (17 Nov) shows the KV cache on one attention layer.
+- `quantize.py` (5 Dec): `--bits` takes only 16 or 2 to 8 (the integers are stored in one byte),
+  `--save` refuses a file that is already on disk (delete or rename `arke0_web_q4.pt` before rebuilding
+  it), and a line `note: this model was trained on ...` appears when `--data` is another folder than
+  the checkpoint's.
 - Measuring: `quantize.py --name <ckpt> --bits 16 --data data/v2` gives the full val loss (TR/EN
   per char), on windows of the model's `block_size` or of `--window N` tokens (17 Nov; N <= block_size);
   `sample_stats.py` counts whitespace the cleaning removes and repetition (seq-rep-4, word
@@ -90,7 +114,9 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   `--top_k` (0 = off), `--top_p` and `--repetition_penalty` change the sampling (repetition depends
   strongly on them; a penalty of 1.2 already repeats less than real text).
   `blind_pairs.py` writes blind A/B pairs of two sampling settings (`T K P [penalty]`) into `runs/blind/pairs.txt` for
-  Mehmet to judge; `--score` counts them. It never overwrites a `pairs.txt` (it may hold his choices).
+  Mehmet to judge; `--score` counts them. It never overwrites a `pairs.txt` (it may hold his choices)
+  or a `key.json` (5 Dec: old choices would be scored against the new key): a new comparison needs its
+  own `--out`, also for a check that the default command still reproduces the 12 Nov files.
   `runs/blind/claude_choices.txt` holds Claude's own blind choices (12 Nov), not scored until Mehmet
   has filled his: `--score --choices claude_choices.txt --agree pairs.txt`.
   Run-to-run noise of full val: std about 0.0044 (`v2_xs`, four runs: the seeds 1337 / 1338 / 1339

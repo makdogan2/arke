@@ -39,8 +39,13 @@ if args.load and (args.packed or args.save or args.embedding):
     parser.error("--load takes everything from the file: no --packed, --save or --embedding")
 if args.packed and (args.scheme != "asym" or any(b not in (4, 16) for b in args.bits)):
     parser.error("--packed only does 4-bit asym: use --scheme asym --bits 16 4")
+if any(b not in (2, 3, 4, 5, 6, 7, 8, 16) for b in args.bits):
+    parser.error("--bits must be 16 (not quantized) or 2 to 8: the integers are stored in one byte")
 if args.save and not args.packed:
     parser.error("--save needs --packed")
+if args.save and (ROOT / args.save).exists():
+    parser.error(f"{args.save} is already on disk and --save would replace it: "
+                 "pick another file name, or delete or rename the old file first")
 device = "cuda"
 
 def quantize(w, bits):
@@ -133,6 +138,11 @@ def load_packed(f):
             params[n].copy_(unpack_weight(p, f["group"]))
 
 data_dir = ROOT / args.data
+# a forgotten --data gives a normal-looking number on another folder's val sets (data and data/v2 share one
+# tokenizer, so the check below does not catch it): say so when the model was trained on another folder
+trained_on = ckpt.get("data")                                 # --load files and the oldest checkpoints have no such key
+if trained_on and ROOT / trained_on != data_dir:
+    print(f"note: this model was trained on {trained_on}, and --data (the val sets) is {args.data}")
 meta = json.loads((data_dir / "meta.json").read_text(encoding="utf-8"))
 chars_per_token = {s: v["chars"] / v["tokens"] for s, v in meta["val_sources"].items()}
 val_sets = {s: np.memmap(data_dir / f"{s}.bin", dtype=np.uint16, mode="r") for s in ("val", "val_tr", "val_en")}

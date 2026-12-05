@@ -91,8 +91,8 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   after changing `model.py`, `train.py`, `data_prep.py`, `textclean.py` or a script's arguments.
   GitHub Actions runs them and `check_np.py` at every push and pull request (21 Nov;
   `.github/workflows/tests.yml`: Windows, CPU build of torch, the packages of `requirements.txt`).
-  `check_np.py` in CI has not run yet: its limits (1e-5, sample 1e-2) were measured on the Mac with
-  torch 2.15, CI has torch 2.11.
+  `check_np.py` first ran in CI on 5 Dec (`3898cf2`, green): its limits (1e-5, sample 1e-2) were
+  measured on the Mac with torch 2.15 and held on CI's torch 2.11 too.
 - `arke_np.py` (stage 5): the forward pass, the KV cache, `sample` and `generate` in plain NumPy, the
   reference for the planned `arke.c`. `check_np.py` compares it with PyTorch on random numbers and,
   since 5 Dec, exits with an error when a row is above its limit: run it after changing `model.py`'s

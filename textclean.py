@@ -41,8 +41,8 @@ def strip_category_tail(text):
 
 # whitespace left in the Wikipedia dump, measured 4 Nov per 1M characters: 1303 spaces at line start
 # (removed list bullets), 676 at line end, 348 double spaces, 208 non-breaking spaces; web text 0-13
-SPACES = re.compile(r"[ \t  -   　]+")   # space, tab, nbsp, thin space, ...
-ZERO_WIDTH = re.compile(r"[​-‍﻿]")                    # invisible: zero-width space, joiners, BOM
+SPACES = re.compile(r"[ \t\u00a0\u2000-\u200a\u202f\u205f\u3000]+")   # space, tab, nbsp, thin space, ...
+ZERO_WIDTH = re.compile(r"[\u200b-\u200d\ufeff]")                    # invisible: zero-width space, joiners, BOM
 BLANK_LINES = re.compile(r"\n{3,}")
 
 def normalize_whitespace(text):

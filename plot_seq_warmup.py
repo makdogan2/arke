@@ -45,10 +45,11 @@ low = min(w.values()) - 0.1                                    # room under the 
 ax_loss.axvspan(0, switch, color=SHADE, zorder=0)
 ax_loss.text(switch / 2, low + 0.25, f"warmup\n{2 * warm['batch_size']}\n× {warm['config']['block_size'] // 2}",
              ha="center", va="center", color=MUTED, fontsize=9)
-for run, vals, color, label in ((base, b, BASE_COLOR, "no warmup"), (warm, w, WARM_COLOR, f"warmup {switch:,} steps")):
+for vals, color, label in ((b, BASE_COLOR, "no warmup"), (w, WARM_COLOR, f"warmup {switch:,} steps")):
     ax_loss.plot(steps, [vals[s] for s in steps], color=color, linewidth=2, label=label)
     ax_loss.annotate(f"{vals[steps[-1]]:.4f}", (steps[-1], vals[steps[-1]]), textcoords="offset points",
-                     xytext=(6, -12 if run is warm else 4), color=INK, fontsize=9)
+                     xytext=(6, -12 if vals[steps[-1]] <= min(b[steps[-1]], w[steps[-1]]) else 4),   # the lower curve: label under it
+                     color=INK, fontsize=9)
 ax_loss.set_xlabel("step")
 ax_loss.set_ylabel("val loss / token (512-token windows)")
 ax_loss.set_title(f"{base['config']['block_size']}-token context, {base['params'] / 1e6:.1f}M parameters")
@@ -67,7 +68,7 @@ for s, g in ((after[0], gap[0]), (after[-1], gap[-1])):
 ax_gap.set_xlabel("step")
 ax_gap.set_ylabel("val loss: warmup − no warmup")
 ax_gap.set_title(f"Gap after the switch at step {switch:,}")
-ax_gap.set_ylim(min(gap) - 0.01, 0.005)
+ax_gap.set_ylim(min(min(gap), 0) - 0.01, max(max(gap), 0) + 0.005)   # zero stays in view, and so does a curve above it
 ax_gap.set_xlim(0, steps[-1] * 1.12)
 
 for ax in (ax_loss, ax_gap):

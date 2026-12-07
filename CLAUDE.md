@@ -127,6 +127,11 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   holds for any script that generates a big batch without the KV cache: on 17 Nov one filled the GPU
   next to a training run and slowed it to a third. Check
   `nvidia-smi` first and ask before using a GPU that something else is using.
+- `sample_stats.py`, `quantize.py` and `blind_pairs.py` run on the CPU when torch finds no CUDA (6 Dec; before
+  they stopped with a traceback): fp32 instead of bf16, and the first line they print is `note: no CUDA
+  found, ...`. With CUDA nothing changed. The CPU path is for small models and tests: numbers and samples
+  do not match the GPU's digit for digit, and `quantize.py` scores 256 windows at a time, about 4.3 GB of
+  logits at block_size 256. Not on MPS; `sample.py` is the only script that picks it.
 - Current model: `arke0_clean_last.pt` (`arke0_web`'s recipe on `data/v2`; step 122k, also the
   best checkpoint), 97.8M params, 2.0B tokens, 5 h 57 min. Full v2 val: 3.1593/token, TR 0.8202/ch,
   EN 0.7912/ch. Writes no cleaned-away whitespace (0/500 samples vs 9/500 for `arke0_web_last`).

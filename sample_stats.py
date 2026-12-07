@@ -52,7 +52,9 @@ if args.repetition_penalty is not None and args.repetition_penalty <= 0:
     parser.error("--repetition_penalty must be above 0: generate divides the logits by it")
 if args.top_k < 0:
     parser.error("--top_k must be 0 (off) or a positive number of tokens")
-device = "cuda"
+device = "cuda" if torch.cuda.is_available() else "cpu"
+if device == "cpu":     # slow, and only for small models and tests; said aloud, the tables below look the same as the GPU's
+    print("note: no CUDA found, running on the CPU in fp32: the numbers and samples will not match the GPU's (bf16) digit for digit")
 
 LOOP = 8                                 # whitespace characters in a row that count as a loop
 WS_RUN = re.compile(r"\s+")
@@ -108,7 +110,7 @@ def generate_all(model, tok, eot):
             torch.manual_seed(seed)
             seed += 1
             idx = torch.tensor([start] * b, dtype=torch.long, device=device)
-            with torch.autocast(device_type="cuda", dtype=torch.bfloat16):    # as in train.py's eval
+            with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=device == "cuda"):    # bf16 as in train.py's eval; fp32 on the CPU
                 idx = model.generate(idx, args.tokens, temperature=args.temperature,
                                      top_k=args.top_k or None, top_p=args.top_p,
                                      repetition_penalty=args.repetition_penalty, kv_cache=args.kv_cache)

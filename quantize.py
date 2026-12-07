@@ -46,7 +46,9 @@ if args.save and not args.packed:
 if args.save and (ROOT / args.save).exists():
     parser.error(f"{args.save} is already on disk and --save would replace it: "
                  "pick another file name, or delete or rename the old file first")
-device = "cuda"
+device = "cuda" if torch.cuda.is_available() else "cpu"
+if device == "cpu":     # slow, and only for small models and tests; said aloud, the tables below look the same as the GPU's
+    print("note: no CUDA found, running on the CPU in fp32: the numbers and samples will not match the GPU's (bf16) digit for digit")
 
 def quantize(w, bits):
     """Symmetric (absmax): round every row of w to integers in [-qmax, qmax], one scale per row."""
@@ -156,7 +158,7 @@ def full_loss(data, batch=256):
     for b in range(0, n, batch):
         starts = np.arange(b, min(b + batch, n)) * T
         buf = torch.from_numpy(np.stack([data[i:i + T + 1] for i in starts]).astype(np.int64)).to(device)
-        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=device == "cuda"):   # fp32 on the CPU
             _, loss = model(buf[:, :-1].contiguous(), buf[:, 1:].contiguous())
         total += loss.item() * len(starts)
     return total / n

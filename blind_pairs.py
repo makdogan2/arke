@@ -114,7 +114,9 @@ if args.n < 1:
     parser.error("--n must be at least 1: it is the number of pairs to write")
 if args.tokens < 1:
     parser.error("--tokens must be at least 1: it is the most new tokens a continuation can get")
-device = "cuda"
+device = "cuda" if torch.cuda.is_available() else "cpu"
+if device == "cpu":     # slow, and only for small models and tests; said aloud, the tables below look the same as the GPU's
+    print("note: no CUDA found, running on the CPU in fp32: the numbers and samples will not match the GPU's (bf16) digit for digit")
 ckpt = torch.load(ROOT / f"{args.name}.pt", map_location="cpu", weights_only=True)   # only plain data, never code
 model = Arke0(Config(**ckpt["config"])).to(device)
 model.load_state_dict(ckpt["model"])
@@ -147,7 +149,7 @@ def continue_text(ids, setting, seed):
     t, k, p, r = setting
     torch.manual_seed(seed)
     idx = torch.tensor([ids], dtype=torch.long, device=device)
-    with torch.autocast(device_type="cuda", dtype=torch.bfloat16):      # as in sample_stats.py
+    with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=device == "cuda"):      # as in sample_stats.py
         idx = model.generate(idx, args.tokens, temperature=t, top_k=int(k) or None, top_p=p or None,
                              repetition_penalty=r or None, stop_token=eot)
     new = idx[0, len(ids):].tolist()

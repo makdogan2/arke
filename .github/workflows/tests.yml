@@ -1,5 +1,6 @@
 # Runs the tests on GitHub at every push and pull request.
-# They need no GPU and no data: a tiny untrained model and the command lines of the scripts, about 20 seconds.
+# They need no GPU and no data: tiny untrained models, a tiny data folder the tests build, and the command
+# lines of the scripts.
 name: tests
 
 on:
@@ -27,7 +28,7 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Run the tests
-        run: python -m unittest test_clean test_model test_train test_cli test_prep
+        run: python -m unittest test_clean test_model test_train test_cli test_prep test_measure
 
       # arke_np.py is the forward pass in plain NumPy; the script exits with an error
       # if one of its functions differs from PyTorch by more than its limit

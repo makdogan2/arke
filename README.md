@@ -69,7 +69,7 @@ Work is saved in small shards, so after a crash the same command continues where
 .venv\Scripts\python.exe train.py --name arke1      # train -> arke1.pt (best val), arke1_last.pt, runs/arke1.json
 .venv\Scripts\python.exe train.py --name arke1 --resume   # continue an interrupted run
 .venv\Scripts\python.exe sample.py --name arke1     # generate text from the checkpoint
-.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep   # tests: cleaning rules, model and generate, checkpoint guard and learning rate, command lines, data pipeline
+.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure   # tests: cleaning rules, model and generate, checkpoint guard and learning rate, command lines, data pipeline, measuring scripts
 .venv\Scripts\python.exe check_np.py               # arke_np.py (forward pass in plain NumPy) against PyTorch
 .venv\Scripts\python.exe quantize.py --scheme asym  # fake quantization at 16/8/4/2 bits -> loss table
 .venv\Scripts\python.exe quantize.py --scheme asym --bits 16 4 --packed --save arke0_web_q4.pt   # refused if that file is on disk: delete or rename it first
@@ -624,6 +624,7 @@ sample.py          text generation
 quantize.py        quantization from scratch: 8/4/2-bit loss table, 4-bit packing, --save / --load
 sample_stats.py    counts cleaned-away whitespace and repetition in generated samples, compares checkpoints
 blind_pairs.py     blind pairwise comparison of two sampling settings, judged by a person
+test_measure.py    tests for quantize.py, sample_stats.py and blind_pairs.py: each run from start to end on tiny models and data (CPU)
 plot_scaling.py    plots the model size experiment from the runs/<name>.json logs
 docs/scaling.png   the figure plot_scaling.py draws, shown in Model size
 plot_seq_warmup.py plots the sequence length warmup experiment into docs/seq_warmup.png

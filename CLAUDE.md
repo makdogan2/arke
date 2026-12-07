@@ -79,16 +79,21 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   the recorded texts and numbers must stay reproducible. It stops applying once the sequence is longer
   than `block_size` (positions are absolute). `sample_stats.py --kv-cache` uses it: 49.6 s -> 7.1 s
   for 500 x 256 tokens, 12.5 GB -> 1.6 GB reserved. No gain for a single prompt.
-- Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep`
-  (95 tests since 5 Dec, CPU, about 11 s on the Mac). `test_model.py` covers `forward` (also against
+- Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure`
+  (125 tests since 7 Dec, CPU, about 18 s on the Mac). `test_model.py` covers `forward` (also against
   the same computation written out from the state_dict), the loss, the state_dict names, `generate`,
   the sampling rules (the probabilities top_k / top_p / temperature / repetition penalty give on fixed
   scores) and the KV cache on a tiny untrained model; `test_train.py` covers the checkpoint guard
   without data or GPU and `get_lr` (taken out of train.py's text, train.py itself is not run);
   `test_clean.py` every rule of `textclean.py`; `test_prep.py` (5 Dec) data_prep's resume, duplicate
   filter and tokenizer stamp in a temp folder; `test_cli.py` (21 Nov) runs the scripts' command lines
-  (`--help`, refused arguments, files that must not be replaced) as copies in a temp folder. Run them
-  after changing `model.py`, `train.py`, `data_prep.py`, `textclean.py` or a script's arguments.
+  (`--help`, refused arguments, files that must not be replaced) as copies in a temp folder;
+  `test_measure.py` (7 Dec, 30 tests) runs `quantize.py`, `sample_stats.py` and `blind_pairs.py` from
+  start to end as copies in a temp folder, with CUDA hidden (the CPU path, fp32), on tiny models and a
+  tiny data folder it builds, and compares what they print with the same computation written out in the
+  test. It catches 170 of 172 single mistakes written into copies of the three scripts; the other
+  2 do not change the output on the CPU. Run them after changing `model.py`, `train.py`, `data_prep.py`,
+  `textclean.py`, a measuring script or a script's arguments.
   GitHub Actions runs them and `check_np.py` at every push and pull request (21 Nov;
   `.github/workflows/tests.yml`: Windows, CPU build of torch, the packages of `requirements.txt`).
   `check_np.py` first ran in CI on 5 Dec (`3898cf2`, green): its limits (1e-5, sample 1e-2) were

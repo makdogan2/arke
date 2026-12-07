@@ -97,7 +97,10 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   GitHub Actions runs them and `check_np.py` at every push and pull request (21 Nov;
   `.github/workflows/tests.yml`: Windows, CPU build of torch, the packages of `requirements.txt`).
   `check_np.py` first ran in CI on 5 Dec (`3898cf2`, green): its limits (1e-5, sample 1e-2) were
-  measured on the Mac with torch 2.15 and held on CI's torch 2.11 too.
+  measured on the Mac with torch 2.15 and held on CI's torch 2.11 too. `test_measure.py` first ran
+  there on 7 Dec (`8e19d74`, green; the test step went from 49 s to 67 s). It has not run on a
+  machine with CUDA: if `CUDA_VISIBLE_DEVICES=-1` does not hide the GPU on Windows, its checks of the
+  `note: no CUDA found` line fail there.
 - `arke_np.py` (stage 5): the forward pass, the KV cache, `sample` and `generate` in plain NumPy, the
   reference for the planned `arke.c`. `check_np.py` compares it with PyTorch on random numbers and,
   since 5 Dec, exits with an error when a row is above its limit: run it after changing `model.py`'s

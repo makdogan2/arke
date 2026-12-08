@@ -80,7 +80,7 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   than `block_size` (positions are absolute). `sample_stats.py --kv-cache` uses it: 49.6 s -> 7.1 s
   for 500 x 256 tokens, 12.5 GB -> 1.6 GB reserved. No gain for a single prompt.
 - Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure`
-  (126 tests since 8 Dec, CPU, about 18 s on the Mac). `test_model.py` covers `forward` (also against
+  (127 tests since 8 Dec, CPU, about 18 s on the Mac). `test_model.py` covers `forward` (also against
   the same computation written out from the state_dict), the loss, the state_dict names, `generate`,
   the sampling rules (the probabilities top_k / top_p / temperature / repetition penalty give on fixed
   scores) and the KV cache on a tiny untrained model; `test_train.py` covers the checkpoint guard
@@ -89,7 +89,7 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   filter and tokenizer stamp in a temp folder; `test_cli.py` (21 Nov) runs the scripts' command lines
   (`--help`, refused arguments, files that must not be replaced, and since 8 Dec `plot_scaling.py` on
   made-up run logs) as copies in a temp folder;
-  `test_measure.py` (7 Dec, 30 tests) runs `quantize.py`, `sample_stats.py` and `blind_pairs.py` from
+  `test_measure.py` (7 Dec, 30 tests; 31 since 8 Dec) runs `quantize.py`, `sample_stats.py` and `blind_pairs.py` from
   start to end as copies in a temp folder, with CUDA hidden (the CPU path, fp32), on tiny models and a
   tiny data folder it builds, and compares what they print with the same computation written out in the
   test. It catches 170 of 172 single mistakes written into copies of the three scripts; the other
@@ -115,7 +115,9 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
 - `quantize.py` (5 Dec): `--bits` takes only 16 or 2 to 8 (the integers are stored in one byte),
   `--save` refuses a file that is already on disk (delete or rename `arke0_web_q4.pt` before rebuilding
   it), and a line `note: this model was trained on ...` appears when `--data` is another folder than
-  the checkpoint's.
+  the checkpoint's. Since 8 Dec the difference in brackets after `val` is to the 16-bit row; a row
+  before one, or a run without one (`--bits 8 4`, `--load`), prints `(   -   )` instead of a difference
+  to the first row.
 - Measuring: `quantize.py --name <ckpt> --bits 16 --data data/v2` gives the full val loss (TR/EN
   per char), on windows of the model's `block_size` or of `--window N` tokens (17 Nov; N <= block_size);
   `sample_stats.py` counts whitespace the cleaning removes and repetition (seq-rep-4, word

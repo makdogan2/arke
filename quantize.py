@@ -16,7 +16,8 @@ ROOT = Path(__file__).parent
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 parser = argparse.ArgumentParser()
 parser.add_argument("--name", default="arke0_web_last", help="checkpoint <name>.pt to quantize")
-parser.add_argument("--bits", type=int, nargs="+", default=[16, 8, 4, 2], help="16 = not quantized (the reference)")
+parser.add_argument("--bits", type=int, nargs="+", default=[16, 8, 4, 2],
+                    help="16 = not quantized: the reference, the rows after it show their difference to it in brackets")
 parser.add_argument("--group", type=int, default=64, help="consecutive weights that share one scale")
 parser.add_argument("--embedding", action="store_true",
                     help="also quantize the token embedding (it is the output layer too: weight tying)")
@@ -178,7 +179,7 @@ def sample(prompt, n=100, seed=1337):
     out = model.generate(idx, n, temperature=0.8, top_k=50)[0].tolist()
     return tok.decode(out, skip_special_tokens=False).replace("<|endoftext|>", "\n\n<|endoftext|>\n\n")
 
-ref = None
+ref = None                                                    # val of the model that is not quantized, once a 16-bit row has it
 for bits in args.bits:
     t0 = time.time()
     if not args.load:
@@ -217,7 +218,10 @@ for bits in args.bits:
             print("-" * 60)
         continue
     loss = {s: full_loss(d) for s, d in val_sets.items()}
-    ref = ref if ref is not None else loss["val"]
+    if bits == 16:
+        ref = loss["val"]
+    # no 16-bit row so far (--bits 8 4, or --load): nothing to compare with, and +0.0000 would read as "no loss"
+    diff = f"{loss['val'] - ref:+.4f}" if ref is not None else "   -   "
     print(f"{bits:2} bit | {bits_per_weight:5.2f} bit/weight | {size_mb:6.1f} MB | val {loss['val']:.4f} "
-          f"({loss['val'] - ref:+.4f}) | tr {loss['val_tr'] / chars_per_token['tr']:.4f}/ch "
+          f"({diff}) | tr {loss['val_tr'] / chars_per_token['tr']:.4f}/ch "
           f"| en {loss['val_en'] / chars_per_token['en']:.4f}/ch | {time.time() - t0:.0f}s")

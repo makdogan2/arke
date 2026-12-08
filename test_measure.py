@@ -262,6 +262,7 @@ class TestMeasuringScripts(unittest.TestCase):
         blind_any = ["blind_pairs.py", "--tokens", "12", "--prompt_tokens", str(PROMPT_TOKENS)]
         jobs = {
             "quantize": [["quantize.py", "--name", "tiny", "--bits", "16", "2", "8", "--data", "data"]],
+            "q_late16": [["quantize.py", "--name", "tiny", "--bits", "2", "16", "8", "--data", "data"]],
             "q_window": [["quantize.py", "--name", "tiny", "--bits", "16", "--window", "2", "--data", "data2"]],
             "q_asym": [["quantize.py", "--name", "tiny", "--scheme", "asym", "--bits", "16", "4", "--group", "32",
                         "--embedding", "--data", "data"]],
@@ -340,11 +341,12 @@ class TestMeasuringScripts(unittest.TestCase):
     # ---- quantize.py
 
     def quantize_rows(self, lines):
-        """{bits: (bits per weight, val, difference to the first row, tr per char, en per char)}"""
-        row = re.compile(r"^\s*(\d+) bit \|\s*([\d.]+) bit/weight \|\s*[\d.]+ MB \| val ([\d.]+) \(([+-][\d.]+)\) "
+        """{bits: (bits per weight, val, difference to the 16-bit row, tr per char, en per char)}
+        The difference is None where the script printed "(   -   )": no 16-bit row before that one."""
+        row = re.compile(r"^\s*(\d+) bit \|\s*([\d.]+) bit/weight \|\s*[\d.]+ MB \| val ([\d.]+) \(([+-][\d.]+|   -   )\) "
                          r"\| tr ([\d.]+)/ch \| en ([\d.]+)/ch")
         found = [row.match(line) for line in lines]
-        return {int(m.group(1)): tuple(float(x) for x in m.groups()[1:]) for m in found if m}
+        return {int(m.group(1)): tuple(None if x.strip() == "-" else float(x) for x in m.groups()[1:]) for m in found if m}
 
     def test_quantize_prints_the_loss_of_every_window_of_the_three_val_files(self):
         lines = self.output("quantize")
@@ -366,6 +368,17 @@ class TestMeasuringScripts(unittest.TestCase):
         for bits in (8, 2):
             self.assertAlmostEqual(rows[bits][1], expected_loss(rounded(self.model, bits), self.ids["val"]), delta=1e-3)
             self.assertAlmostEqual(rows[bits][2], rows[bits][1] - rows[16][1], delta=1.01e-4)   # the printed difference
+
+    def test_quantize_difference_is_to_the_16_bit_row_and_empty_before_one(self):
+        rows = self.quantize_rows(self.output("q_late16"))
+        self.assertEqual(list(rows), [2, 16, 8])
+        self.assertIsNone(rows[2][2])                                     # first row, but not the model as it is
+        self.assertEqual(rows[16][2], 0.0)
+        self.assertAlmostEqual(rows[8][2], rows[8][1] - rows[16][1], delta=1.01e-4)
+        self.assertNotAlmostEqual(rows[8][2], rows[8][1] - rows[2][1], delta=0.01)     # not to the first row
+        self.assertEqual([rows[b][1] for b in (2, 16, 8)],                # the order changes no loss
+                         [self.quantize_rows(self.output("quantize"))[b][1] for b in (2, 16, 8)])
+        self.assertIsNone(self.quantize_rows(self.output("packed", 1))[4][2])           # --load: one row, no reference
 
     def test_quantize_saves_a_packed_model_and_says_so(self):
         saving, loading = self.output("packed"), self.output("packed", 1)

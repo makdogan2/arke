@@ -80,14 +80,15 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   than `block_size` (positions are absolute). `sample_stats.py --kv-cache` uses it: 49.6 s -> 7.1 s
   for 500 x 256 tokens, 12.5 GB -> 1.6 GB reserved. No gain for a single prompt.
 - Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure`
-  (125 tests since 7 Dec, CPU, about 18 s on the Mac). `test_model.py` covers `forward` (also against
+  (126 tests since 8 Dec, CPU, about 18 s on the Mac). `test_model.py` covers `forward` (also against
   the same computation written out from the state_dict), the loss, the state_dict names, `generate`,
   the sampling rules (the probabilities top_k / top_p / temperature / repetition penalty give on fixed
   scores) and the KV cache on a tiny untrained model; `test_train.py` covers the checkpoint guard
   without data or GPU and `get_lr` (taken out of train.py's text, train.py itself is not run);
   `test_clean.py` every rule of `textclean.py`; `test_prep.py` (5 Dec) data_prep's resume, duplicate
   filter and tokenizer stamp in a temp folder; `test_cli.py` (21 Nov) runs the scripts' command lines
-  (`--help`, refused arguments, files that must not be replaced) as copies in a temp folder;
+  (`--help`, refused arguments, files that must not be replaced, and since 8 Dec `plot_scaling.py` on
+  made-up run logs) as copies in a temp folder;
   `test_measure.py` (7 Dec, 30 tests) runs `quantize.py`, `sample_stats.py` and `blind_pairs.py` from
   start to end as copies in a temp folder, with CUDA hidden (the CPU path, fp32), on tiny models and a
   tiny data folder it builds, and compares what they print with the same computation written out in the
@@ -148,7 +149,9 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   13.88M params, 3.718/token, 1.100/ch.
 - Size experiment on `data/v2` (`arke0_clean`'s recipe, 2.0B tokens): `v2_xs_last.pt` 7.42M 3.9085,
   `v2_s_last.pt` 17.03M 3.5872, `v2_m_last.pt` 33.72M 3.3937 (full v2 val). `plot_scaling.py` draws
-  them with `arke0_clean` into `docs/scaling.png`; `runs/` stays out of git.
+  them with `arke0_clean` into `docs/scaling.png`; `runs/` stays out of git. Since 8 Dec it stops at a
+  run that is not finished (another eval still fits before `max_iters`) instead of drawing its last eval
+  as the final loss; not tried on the real `runs/` yet.
 - 15 Nov experiments at v2_xs size (full v2 val): `v2_xs_512_last.pt` (block 512, batch 32) 3.8650,
   `v2_xs_512w_last.pt` (same + `--seq-warmup 12000`) 3.8496; `v2_xs_apos_last.pt` on `data/v2_apos`
   (apostrophe tokenizer, `--data data/v2_apos` to measure it) TR 1.0188 / EN 0.9739 per char, no gain

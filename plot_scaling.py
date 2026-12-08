@@ -30,6 +30,17 @@ if missing:
 runs = [json.loads(f.read_text(encoding="utf-8")) for f in files]
 runs.sort(key=lambda r: r["params"])
 
+# A run stopped on the way (--until, --hours, Ctrl+C) has a log too, but its last eval is not a final loss.
+# Finished means that no further eval fits before max_iters: when max_iters is not a multiple of eval_every,
+# the last eval of a finished run is below max_iters too. (eval_every is not in the log: the first two evals give it.)
+for r in runs:
+    steps = [h["step"] for h in r["history"]]
+    every = steps[1] - steps[0] if len(steps) > 1 else 1
+    if not steps or steps[-1] + every <= r["max_iters"]:
+        at = f"its last eval is at step {steps[-1]} of {r['max_iters']}" if steps else "it has no eval yet"
+        sys.exit(f"{r['name']} is not finished: {at}. Finish it with train.py --name {r['name']} --resume, "
+                 f"or leave it out with --runs")
+
 print(f"{'run':<12} {'params':>8} {'non-emb':>8} {'train':>7} {'val':>7} {'gap':>6} {'time':>9}")
 for r in runs:
     last = r["history"][-1]

@@ -10,8 +10,13 @@ Some scripts must also refuse to replace a file that is already on disk. For tho
 temporary folder gets a few empty files with the names in TAKEN; the scripts only look whether
 they are there.
 
+plot_scaling.py reads run logs: the temporary folder gets a few made-up ones in runs/ (LOGS), finished
+and stopped on the way.
+
     .venv\\Scripts\\python.exe -m unittest test_cli
 """
+import json
+import os
 import shutil
 import subprocess
 import sys
@@ -55,25 +60,51 @@ REFUSED = [
     ("data_prep.py", ["--smoke", "--out", "v2"], "--smoke writes to data/prep_smoke"),
 ]
 
+# run logs for plot_scaling.py: name, max_iters, the steps of its evals (train.py evaluates every 100 steps here)
+LOGS = [
+    ("done", 1000, range(0, 1001, 100)),       # the last eval is at max_iters
+    ("odd", 1050, range(0, 1001, 100)),        # finished too: no further eval fits before step 1050
+    ("half", 1000, range(0, 901, 100)),        # stopped one eval before the end
+    ("empty", 1000, []),                       # stopped before the first eval
+]
+# the runs to draw, and what plot_scaling.py must say about the one that is not finished (None: it draws them)
+PLOTS = [
+    (["done", "odd"], None),
+    (["done", "half"], "half is not finished: its last eval is at step 900 of 1000"),
+    (["done", "empty"], "empty is not finished: it has no eval yet"),
+]
+
+
+def plot_args(runs):
+    return ["--runs", *runs, "--out", runs[-1] + ".png"]
+
 
 class TestCommandLines(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        folder = Path(cls.tmp.name)
+        cls.folder = folder = Path(cls.tmp.name)
         for name in SCRIPTS + IMPORTED + ["count_junk.py"]:
             shutil.copy(ROOT / name, folder / name)
         for name in TAKEN:
             (folder / name).parent.mkdir(exist_ok=True)      # "taken/pairs.txt" needs the folder "taken" first
             (folder / name).touch()                          # an empty file with that name
+        (folder / "runs").mkdir()
+        for i, (name, max_iters, steps) in enumerate(LOGS):  # the keys plot_scaling.py reads; the loss falls with the step
+            history = [{"step": s, "train": 9 - s / 200, "val": 9.1 - s / 200} for s in steps]
+            (folder / "runs" / f"{name}.json").write_text(json.dumps(
+                {"name": name, "params": (i + 1) * 1_000_000, "params_non_emb": (i + 1) * 500_000,
+                 "max_iters": max_iters, "train_time": 60.0, "history": history}), encoding="utf-8")
 
         def run(call):
             script, args = call
             return subprocess.run([sys.executable, script, *args], cwd=folder, capture_output=True,
-                                  text=True, encoding="utf-8", errors="replace", timeout=300)
+                                  text=True, encoding="utf-8", errors="replace", timeout=300,
+                                  env=dict(os.environ, MPLBACKEND="Agg"))    # draw into a file, without a window system
 
-        calls = [(s, ["--help"]) for s in SCRIPTS] + [(s, a) for s, a, _ in REFUSED] + [("count_junk.py", [])]
+        calls = ([(s, ["--help"]) for s in SCRIPTS] + [(s, a) for s, a, _ in REFUSED] + [("count_junk.py", [])]
+                 + [("plot_scaling.py", plot_args(runs)) for runs, _ in PLOTS])
         with ThreadPoolExecutor(max_workers=8) as pool:      # each call starts a Python and imports torch: side by side
             results = list(pool.map(run, calls))
         cls.results = {(script, tuple(args)): r for (script, args), r in zip(calls, results)}
@@ -102,6 +133,20 @@ class TestCommandLines(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stderr[-400:])
         self.assertIn("Run data_download.py first", r.stdout)
         self.assertNotIn("Traceback", r.stderr)      # so its imports work
+
+    def test_plot_scaling_draws_finished_runs_and_stops_at_one_that_is_not(self):
+        for runs, said in PLOTS:
+            with self.subTest(runs=" ".join(runs)):
+                r = self.results[("plot_scaling.py", tuple(plot_args(runs)))]
+                figure = self.folder / (runs[-1] + ".png")
+                if said is None:
+                    self.assertEqual(r.returncode, 0, r.stderr[-400:])
+                    self.assertGreater(figure.stat().st_size, 0)
+                else:
+                    self.assertEqual(r.returncode, 1, r.stderr[-400:])
+                    self.assertIn(said, r.stderr)
+                    self.assertNotIn("Traceback", r.stderr)     # stopped by the script, not crashed
+                    self.assertFalse(figure.exists())           # and nothing was drawn
 
 
 if __name__ == "__main__":

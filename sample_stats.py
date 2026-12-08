@@ -41,8 +41,9 @@ parser.add_argument("--repetition_penalty", type=float, default=None,
                     help="tokens already in the context get less likely (1.2 is common); off by default")
 parser.add_argument("--kv-cache", action="store_true",
                     help="generate with the KV cache (model.generate's kv_cache): much faster and far less GPU "
-                         "memory. The numbers come out the same within their ± but not digit for digit: in bf16 "
-                         "the rounding differs, so other samples are drawn than without it")
+                         "memory. On the GPU the numbers come out the same within their ± but not digit for digit: "
+                         "in bf16 the rounding differs, so other samples are drawn than without it. On the CPU "
+                         "(fp32) the same samples are drawn (seen on tiny models)")
 args = parser.parse_args()
 if args.temperature <= 0:
     parser.error("--temperature must be above 0: generate divides the logits by it")

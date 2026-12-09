@@ -69,7 +69,7 @@ Work is saved in small shards, so after a crash the same command continues where
 .venv\Scripts\python.exe train.py --name arke1      # train -> arke1.pt (best val), arke1_last.pt, runs/arke1.json
 .venv\Scripts\python.exe train.py --name arke1 --resume   # continue an interrupted run
 .venv\Scripts\python.exe sample.py --name arke1     # generate text from the checkpoint
-.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure   # tests: cleaning rules, model and generate, checkpoint guard and learning rate, command lines, data pipeline, measuring scripts
+.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure   # tests: cleaning rules, model and generate, checkpoint guard, learning rate and the training loop, command lines, data pipeline, measuring scripts
 .venv\Scripts\python.exe check_np.py               # arke_np.py (forward pass in plain NumPy) against PyTorch
 .venv\Scripts\python.exe quantize.py --scheme asym  # fake quantization at 16/8/4/2 bits -> loss table
 .venv\Scripts\python.exe quantize.py --scheme asym --bits 16 4 --packed --save arke0_web_q4.pt   # refused if that file is on disk: delete or rename it first
@@ -614,7 +614,7 @@ test_prep.py       tests for data_prep.py: continuing after a crash, duplicates,
 model.py           Config dataclass + transformer (Arke0); generate with an optional KV cache
 test_model.py      tests for model.py: forward, the sampling rules, generate, the KV cache (tiny model, CPU)
 train.py           training loop: memmap data, torch.compile, checkpoints + resume
-test_train.py      tests for train.py's checkpoint guard and learning-rate schedule
+test_train.py      tests for train.py: checkpoint guard, learning-rate schedule, and the training loop on a tiny model (CPU)
 arke_np.py         the forward pass, KV cache and sampling in plain NumPy (a step toward inference in C)
 check_np.py        compares arke_np.py with PyTorch on random numbers; fails if they differ
 test_cli.py        tests for the scripts' command lines: --help works, arguments that cannot work are refused

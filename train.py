@@ -57,7 +57,6 @@ eval_every = args.eval_every
 save_every = args.save_every
 max_lr     = 6e-4
 min_lr     = 6e-5
-device     = "cuda"
 
 ckpt_best = ROOT / f"{args.name}.pt"
 ckpt_last = ROOT / f"{args.name}_last.pt"
@@ -92,10 +91,6 @@ for src in val_sources:
 tok_file = data_dir / meta["tokenizer"]
 tok = Tokenizer.from_file(str(tok_file))
 
-if args.compile and importlib.util.find_spec("triton") is None:
-    print("torch.compile needs Triton (on Windows: uv pip install triton-windows), running without it")
-    args.compile = False
-
 # Some GPU kernels add numbers in whatever order their threads finish (atomic adds), so two runs with
 # the same seed drift apart. Deterministic kernels fix the order; measured at no clear cost in speed.
 # This must happen before the first CUDA operation: cuBLAS reads its workspace setting once.
@@ -103,6 +98,22 @@ deterministic = ckpt["train"].get("deterministic", False) if ckpt else args.dete
 if deterministic:
     os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"    # cuBLAS repeats its sums exactly only with a fixed workspace
     torch.use_deterministic_algorithms(True)             # an op with no deterministic version raises an error
+
+# The GPU if torch finds one. Without CUDA the run goes on the CPU: fp32 instead of bf16, no torch.compile,
+# far too slow for a real model. That path is for the tests and for trying the loop on a tiny model.
+# Chosen here, below the deterministic setup, so that nothing has asked CUDA anything before that setup.
+device = "cuda" if torch.cuda.is_available() else "cpu"
+if device == "cpu":     # said aloud: with a GPU that torch does not see, the log would look the same, only slower
+    print("note: no CUDA found, training on the CPU in fp32 without torch.compile: only for tests and tiny models")
+    args.compile = False
+# The random generators are part of a checkpoint, and the GPU has its own: a run continues only where it started.
+if ckpt and ("cuda" in ckpt["rng"]) != (device == "cuda"):
+    parser.error(f"{ckpt_last.name} was trained on the {'GPU' if 'cuda' in ckpt['rng'] else 'CPU'} and this "
+                 f"machine would continue it on the {'GPU' if device == 'cuda' else 'CPU'}: not the same run")
+
+if args.compile and importlib.util.find_spec("triton") is None:
+    print("torch.compile needs Triton (on Windows: uv pip install triton-windows), running without it")
+    args.compile = False
 
 torch.manual_seed(args.seed)
 torch.set_float32_matmul_precision("high")
@@ -123,7 +134,8 @@ def get_batch(data, ix=None, T=None, B=None):
         ix = torch.randint(len(data) - T - 1, (B or batch_size,)).tolist()   # torch RNG: saved in checkpoints
     # one read of T+1 tokens per window: x is the window, y the same window shifted by one
     buf = torch.from_numpy(np.stack([data[i:i + T + 1] for i in ix]).astype(np.int64))
-    buf = buf.pin_memory().to(device, non_blocking=True)   # pinned memory: the copy runs while the CPU moves on
+    if device == "cuda":
+        buf = buf.pin_memory().to(device, non_blocking=True)   # pinned memory: the copy runs while the CPU moves on
     return buf[:, :-1].contiguous(), buf[:, 1:].contiguous()
 
 def fixed_windows(data, n_batches=50):
@@ -140,7 +152,7 @@ def estimate_loss():
         losses = torch.zeros(len(windows) // batch_size)
         for i in range(len(losses)):
             X, Y = get_batch(data, windows[i * batch_size:(i + 1) * batch_size])
-            with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=device == "cuda"):
                 _, loss = fwd(X, Y)
             losses[i] = loss.item()
         out[name] = losses.mean().item()
@@ -149,7 +161,8 @@ def estimate_loss():
 
 def make_optimizer(model):
     # fused: one GPU kernel updates all parameters instead of several small kernels per tensor
-    return torch.optim.AdamW(model.parameters(), lr=max_lr, betas=(0.9, 0.95), weight_decay=0.1, fused=True)
+    return torch.optim.AdamW(model.parameters(), lr=max_lr, betas=(0.9, 0.95), weight_decay=0.1,
+                             fused=device == "cuda")
 
 def replace_retry(tmp, path, tries=10):
     """tmp.replace(path), but on Windows a virus scanner or the search indexer can hold the
@@ -166,6 +179,9 @@ def replace_retry(tmp, path, tries=10):
 def save(path, step):
     """Write everything needed to rebuild the model AND to continue training exactly.
     `step` = number of optimizer updates already done."""
+    rng = {"cpu": torch.get_rng_state()}
+    if device == "cuda":
+        rng["cuda"] = torch.cuda.get_rng_state()
     state = {
         "model": model.state_dict(),          # the plain model, not the compiled wrapper
         "optimizer": opt.state_dict(),        # AdamW's moving averages: without them a resume restarts "cold"
@@ -179,7 +195,7 @@ def save(path, step):
                       deterministic=deterministic, seq_warmup=seq_warmup),
         "history": history,
         "elapsed": time.time() - t0,
-        "rng": {"cpu": torch.get_rng_state(), "cuda": torch.cuda.get_rng_state()},
+        "rng": rng,
     }
     tmp = path.with_suffix(".tmp")
     torch.save(state, tmp)
@@ -200,7 +216,8 @@ if ckpt:
     start_step, best_val, history = ckpt["step"], ckpt["best_val"], ckpt["history"]
     t0 = time.time() - ckpt["elapsed"]
     torch.set_rng_state(ckpt["rng"]["cpu"])         # same CPU generator -> get_batch() draws the same batches
-    torch.cuda.set_rng_state(ckpt["rng"]["cuda"])   # same CUDA generator -> same dropout masks
+    if device == "cuda":
+        torch.cuda.set_rng_state(ckpt["rng"]["cuda"])   # same CUDA generator -> same dropout masks
     print(f"resumed {ckpt_last.name} at step {start_step} | best val {best_val:.4f}")
 else:
     cfg = Config(vocab_size=meta["vocab_size"], block_size=args.block_size, n_layer=args.n_layer,
@@ -281,7 +298,8 @@ signal.signal(signal.SIGINT, request_stop)
 mark_t, mark_it, tok_s = time.time(), start_step, 0.0      # training speed, without eval and saving
 for it in range(start_step, max_iters + 1):
     if it % eval_every == 0 and it > mark_it:
-        torch.cuda.synchronize()                    # GPU runs ahead of Python: wait before reading the clock
+        if device == "cuda":
+            torch.cuda.synchronize()                # GPU runs ahead of Python: wait before reading the clock
         tok_s = (it - mark_it) * batch_size * cfg.block_size / (time.time() - mark_t)
 
     # Save here, before eval and the update: the file then means "it updates done",
@@ -325,7 +343,7 @@ for it in range(start_step, max_iters + 1):
         X, Y = get_batch(train_data, T=cfg.block_size // 2, B=2 * batch_size)
     else:
         X, Y = get_batch(train_data)
-    with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+    with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=device == "cuda"):
         _, loss = fwd(X, Y)
     opt.zero_grad(set_to_none=True)
     loss.backward()

@@ -56,6 +56,12 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   generated in eval mode (17 Nov; before that dropout stayed on, which only matters for dropout > 0).
   `torch.compile` needs `triton-windows` (installed); `--no-compile` turns it off.
   `--deterministic` makes runs bit-identical (same seed, also across `--resume`), at no measured speed cost.
+  Without CUDA it runs on the CPU (9 Dec; before it stopped with a traceback): fp32, no `torch.compile`,
+  AdamW not fused, and the first line it prints is `note: no CUDA found, training on the CPU ...`. That
+  path is for the tests and tiny models. The GPU branch keeps the old calls, but it has NOT run on a GPU
+  since the change: the check on Windows (old and new script, 60 steps, `--deterministic`, bit-identical
+  `_last.pt`) is in DEFTER.md, 9 Dec. A checkpoint saved on the GPU is not continued on the CPU, or the
+  other way round (`--resume` stops with a message).
   `--block_size` / `--batch_size` (defaults 256 / 64) and `--seq-warmup N` (half-length windows, twice
   as many, for the first N steps; 14 Nov) exist; with all three at their defaults a run is bit-identical
   to the train.py before them.
@@ -80,11 +86,15 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   than `block_size` (positions are absolute). `sample_stats.py --kv-cache` uses it: 49.6 s -> 7.1 s
   for 500 x 256 tokens, 12.5 GB -> 1.6 GB reserved. No gain for a single prompt.
 - Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure`
-  (127 tests since 8 Dec, CPU, about 18 s on the Mac). `test_model.py` covers `forward` (also against
+  (139 tests since 9 Dec, CPU, about 29 s on the Mac). `test_model.py` covers `forward` (also against
   the same computation written out from the state_dict), the loss, the state_dict names, `generate`,
   the sampling rules (the probabilities top_k / top_p / temperature / repetition penalty give on fixed
   scores) and the KV cache on a tiny untrained model; `test_train.py` covers the checkpoint guard
-  without data or GPU and `get_lr` (taken out of train.py's text, train.py itself is not run);
+  without data or GPU, `get_lr` (taken out of train.py's text, train.py itself is not run) and, since
+  9 Dec, the training loop (`TestTrainingLoop`, 12 tests: train.py run from start to end with CUDA hidden
+  on a tiny data folder, 40 steps; weights, evals, checkpoints and the run log against the same training
+  written out in the test, and a stopped run continued with `--resume` bit for bit; it catches 54 of 55
+  single mistakes written into copies of train.py);
   `test_clean.py` every rule of `textclean.py`; `test_prep.py` (5 Dec) data_prep's resume, duplicate
   filter and tokenizer stamp in a temp folder; `test_cli.py` (21 Nov) runs the scripts' command lines
   (`--help`, refused arguments, files that must not be replaced, and since 8 Dec `plot_scaling.py` on

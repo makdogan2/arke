@@ -59,7 +59,7 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   Without CUDA it runs on the CPU (9 Dec; before it stopped with a traceback): fp32, no `torch.compile`,
   AdamW not fused, and the first line it prints is `note: no CUDA found, training on the CPU ...`. That
   path is for the tests and tiny models. The GPU branch keeps the old calls, but it has NOT run on a GPU
-  since the change: the check on Windows (old and new script, 60 steps, `--deterministic`, bit-identical
+  since the change (`da929fa`): the check on Windows (old and new script, 60 steps, `--deterministic`, bit-identical
   `_last.pt`) is in DEFTER.md, 9 Dec. A checkpoint saved on the GPU is not continued on the CPU, or the
   other way round (`--resume` stops with a message).
   `--block_size` / `--batch_size` (defaults 256 / 64) and `--seq-warmup N` (half-length windows, twice
@@ -94,7 +94,8 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   9 Dec, the training loop (`TestTrainingLoop`, 12 tests: train.py run from start to end with CUDA hidden
   on a tiny data folder, 40 steps; weights, evals, checkpoints and the run log against the same training
   written out in the test, and a stopped run continued with `--resume` bit for bit; it catches 54 of 55
-  single mistakes written into copies of train.py);
+  single mistakes written into copies of train.py; first ran in CI on 9 Dec, `da929fa`, green, the test
+  step took 70 s);
   `test_clean.py` every rule of `textclean.py`; `test_prep.py` (5 Dec) data_prep's resume, duplicate
   filter and tokenizer stamp in a temp folder; `test_cli.py` (21 Nov) runs the scripts' command lines
   (`--help`, refused arguments, files that must not be replaced, and since 8 Dec `plot_scaling.py` on

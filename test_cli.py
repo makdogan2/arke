@@ -34,6 +34,17 @@ TAKEN = ["taken.pt", "key.json", "taken/pairs.txt", "data/bpe.pt"]
 
 # script, arguments, a piece of the message the script must give
 REFUSED = [
+    ("train.py", ["--eval-every", "0"], "--eval-every must be at least 1"),
+    ("train.py", ["--save-every", "0"], "--save-every must be at least 1"),
+    ("train.py", ["--batch_size", "0"], "--batch_size must be at least 1"),
+    ("train.py", ["--max-iters", "-1"], "--max-iters must be at least 0"),
+    ("train.py", ["--n_embd", "100", "--n_head", "3"], "must be a multiple of --n_head (3)"),
+    ("train.py", ["--dropout", "1"], "at least 0 and below 1"),
+    ("train.py", ["--hours", "-1"], "--hours must be at least 0"),
+    ("train.py", ["--until", "8"], "'8' is not a clock time like 08:00"),
+    ("train.py", ["--until", "24:00"], "'24:00' is not a clock time like 08:00"),
+    ("train.py", [], "data/meta.json is not on disk"),                     # no data folder next to the copy
+    ("sample.py", [], "arke0_bpe.pt is not on disk"),                       # no checkpoint next to the copy
     ("sample.py", ["--temperature", "0"], "--temperature must be above 0"),
     ("sample.py", ["--top_p", "1.5"], "--top_p must be above 0 and at most 1"),
     ("sample.py", ["--repetition_penalty", "0"], "--repetition_penalty must be above 0"),
@@ -41,6 +52,11 @@ REFUSED = [
     ("sample.py", ["--tokens", "0"], "--tokens must be at least 1"),
     ("sample_stats.py", ["--temperature", "0"], "--temperature must be above 0"),
     ("sample_stats.py", ["--top_k", "-3"], "--top_k must be 0 (off) or a positive number"),
+    ("sample_stats.py", ["--n", "0"], "--n and --batch must be at least 1"),
+    ("sample_stats.py", ["--batch", "0"], "--n and --batch must be at least 1"),
+    ("sample_stats.py", ["--tokens", "-1"], "--tokens must be at least 0"),
+    ("sample_stats.py", ["--n", "1", "--prompts", "a", "b"], "--n 1 is fewer than the 2 prompts"),
+    ("quantize.py", ["--group", "0"], "--group must be at least 1"),
     ("quantize.py", ["--sample", "--window", "128"], "--sample measures no loss"),
     ("quantize.py", ["--load", "x.pt", "--packed"], "--load takes everything from the file"),
     ("quantize.py", ["--packed"], "--packed only does 4-bit asym"),

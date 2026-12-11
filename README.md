@@ -98,9 +98,14 @@ Work is saved in small shards, so after a crash the same command continues where
   `--eval-every`, `--save-every`, `--seed`, `--no-compile`, `--deterministic`. `--block_size` (default
   256) and `--batch_size` (default 64) set the window length and windows per step; keep their product
   to keep the token budget. `--seq-warmup N` trains the first N steps on half-length windows, twice
-  as many per step, then on full windows. A new run stops if `<name>.pt` or `<name>_last.pt` is
-  already on disk, so a forgotten `--resume` cannot replace a trained model with an untrained one;
-  `--overwrite` starts over on purpose.
+  as many per step, then on full windows. A new run stops if `<name>.pt`, `<name>_last.pt` or the run
+  log `runs/<name>.json` is already on disk, so a forgotten `--resume` cannot replace a trained model
+  with an untrained one; `--overwrite` starts over on purpose and removes the old run's latest state
+  and log before its first step. The finished model is always evaluated, also when `--max-iters` is
+  not a multiple of `--eval-every`. `--resume` refuses a run that is finished, and says which
+  arguments it takes from the checkpoint instead of the command line. Numbers that cannot work
+  (`--eval-every 0`, `--until 25:00`, an `--n_embd` that `--n_head` does not divide, files too short
+  for the eval windows) are refused in one line before anything is written.
 - `sample.py --seed` picks the random draws (default 1337; the same command gives the same text).
   It stops a sample at `<|endoftext|>` (`generate(..., stop_token=...)`) instead of starting a new,
   unrelated document; the other scripts keep generating to the token limit, as their results were

@@ -42,6 +42,8 @@ if args.packed and (args.scheme != "asym" or any(b not in (4, 16) for b in args.
     parser.error("--packed only does 4-bit asym: use --scheme asym --bits 16 4")
 if any(b not in (2, 3, 4, 5, 6, 7, 8, 16) for b in args.bits):
     parser.error("--bits must be 16 (not quantized) or 2 to 8: the integers are stored in one byte")
+if args.group < 1:
+    parser.error("--group must be at least 1: it is how many weights share one scale")
 if args.save and not args.packed:
     parser.error("--save needs --packed")
 if args.save and (ROOT / args.save).exists():

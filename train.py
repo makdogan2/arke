@@ -10,6 +10,13 @@ from model import Config, Arke0
 ROOT = Path(__file__).parent
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # Turkish text also when the output goes to a file
 
+def clock_time(text):
+    """--until's value: "08:00" -> (8, 0). Raising this error makes argparse refuse the argument in one line."""
+    parts = text.split(":")
+    if len(parts) != 2 or not all(p.isdigit() for p in parts) or int(parts[0]) > 23 or int(parts[1]) > 59:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a clock time like 08:00")
+    return int(parts[0]), int(parts[1])
+
 # model size from the command line; defaults come from Config, so plain `train.py` is unchanged
 parser = argparse.ArgumentParser()
 parser.add_argument("--n_layer", type=int, default=Config.n_layer)
@@ -46,9 +53,24 @@ parser.add_argument("--stop-at", type=int, default=None,
                     help="quit at this step without finishing (simulates a crash, for testing --resume)")
 parser.add_argument("--hours", type=float, default=None,
                     help="stop this session after this many hours: save, exit, continue later with --resume")
-parser.add_argument("--until", default=None,
+parser.add_argument("--until", type=clock_time, default=None,
                     help="stop this session at this clock time, e.g. 08:00 (tomorrow if it has passed today)")
 args = parser.parse_args()
+# Numbers that cannot work are refused here, in one line, before a checkpoint, the data or the model is
+# loaded: later they fail as a traceback (a division by zero in the loop, a tensor of the wrong shape).
+for flag, value, least in (("--n_layer", args.n_layer, 1), ("--n_embd", args.n_embd, 1), ("--n_head", args.n_head, 1),
+                           ("--block_size", args.block_size, 1), ("--batch_size", args.batch_size, 1),
+                           ("--eval-every", args.eval_every, 1), ("--save-every", args.save_every, 1),
+                           ("--max-iters", args.max_iters, 0), ("--seq-warmup", args.seq_warmup, 0)):
+    if value < least:
+        parser.error(f"{flag} must be at least {least}, not {value}")
+if args.n_embd % args.n_head:
+    parser.error(f"--n_embd ({args.n_embd}) must be a multiple of --n_head ({args.n_head}): "
+                 "every head gets the same share of each vector")
+if not 0 <= args.dropout < 1:
+    parser.error(f"--dropout is the share of numbers set to zero: at least 0 and below 1, not {args.dropout}")
+if args.hours is not None and args.hours < 0:
+    parser.error(f"--hours must be at least 0, not {args.hours}")
 
 batch_size = args.batch_size
 max_iters  = args.max_iters
@@ -60,9 +82,11 @@ min_lr     = 6e-5
 
 ckpt_best = ROOT / f"{args.name}.pt"
 ckpt_last = ROOT / f"{args.name}_last.pt"
+run_log   = ROOT / "runs" / f"{args.name}.json"
 # A new run writes <name>.pt at step 0 and <name>_last.pt at its first save. Under a name that is already
 # on disk (a forgotten --resume) that would replace a trained model with an untrained one, so stop here.
-on_disk = [p.name for p in (ckpt_best, ckpt_last) if p.exists()]
+# The run log counts too: it is what the plots read, and it can outlive checkpoints that were deleted.
+on_disk = [p.relative_to(ROOT).as_posix() for p in (ckpt_best, ckpt_last, run_log) if p.exists()]
 if args.resume and args.overwrite:
     parser.error("--resume continues the run and --overwrite replaces it: pass only one of them")
 if on_disk and not args.resume and not args.overwrite:
@@ -73,6 +97,15 @@ if args.resume and not ckpt_last.exists():
 # load to CPU: RNG states must stay CPU tensors; weights and optimizer state
 # are copied to the GPU by load_state_dict
 ckpt = torch.load(ckpt_last, map_location="cpu", weights_only=True) if args.resume else None
+# The file written at the end of a run holds the eval of its last step. Continuing from it would only
+# evaluate that step a second time (a doubled row in the history) and write the same files again.
+if ckpt and ckpt["step"] == ckpt["train"]["max_iters"] and ckpt["history"] and ckpt["history"][-1]["step"] == ckpt["step"]:
+    parser.error(f"{ckpt_last.name} is a finished run (step {ckpt['step']} of {ckpt['train']['max_iters']}): "
+                 "nothing to continue")
+
+# what --resume reads from the checkpoint; the same arguments on the command line are then not used
+FROM_CHECKPOINT = ("--n_layer", "--n_embd", "--n_head", "--dropout", "--block_size", "--batch_size", "--seq-warmup",
+                   "--data", "--seed", "--max-iters", "--eval-every", "--save-every", "--deterministic")
 
 def rel(path, base):
     """Path as stored in checkpoints: relative, so the repo can move."""
@@ -80,6 +113,9 @@ def rel(path, base):
 
 # token ids as uint16 on disk; memmap reads only the windows we sample, the file never has to fit in RAM
 data_dir = ROOT / (ckpt["data"] if ckpt else args.data)
+if not (data_dir / "meta.json").exists():
+    parser.error(f"{rel(data_dir, ROOT)}/meta.json is not on disk: the data folder "
+                 f"({'the one in the checkpoint' if ckpt else '--data'}) must be one that data_prep.py wrote")
 meta = json.loads((data_dir / "meta.json").read_text(encoding="utf-8"))
 train_data = np.memmap(data_dir / "train.bin", dtype=np.uint16, mode="r")
 val_data   = np.memmap(data_dir / "val.bin",   dtype=np.uint16, mode="r")
@@ -138,7 +174,9 @@ def get_batch(data, ix=None, T=None, B=None):
         buf = buf.pin_memory().to(device, non_blocking=True)   # pinned memory: the copy runs while the CPU moves on
     return buf[:, :-1].contiguous(), buf[:, 1:].contiguous()
 
-def fixed_windows(data, n_batches=50):
+EVAL_BATCHES = 50     # batches of windows scored per file at every eval
+
+def fixed_windows(data, n_batches=EVAL_BATCHES):
     """Evenly spaced eval windows over the whole file, the same at every eval."""
     step = (len(data) - cfg.block_size - 1) // (n_batches * batch_size)
     return [i * step for i in range(n_batches * batch_size)]
@@ -219,6 +257,14 @@ if ckpt:
     if device == "cuda":
         torch.cuda.set_rng_state(ckpt["rng"]["cuda"])   # same CUDA generator -> same dropout masks
     print(f"resumed {ckpt_last.name} at step {start_step} | best val {best_val:.4f}")
+    # said aloud: --resume --max-iters 200000 looks like it makes the run longer, and it does not
+    unused = []
+    for flag in FROM_CHECKPOINT:
+        dest = flag.lstrip("-").replace("-", "_")          # argparse keeps --max-iters as args.max_iters
+        if getattr(args, dest) != parser.get_default(dest):
+            unused.append(flag)
+    if unused:
+        print(f"note: --resume takes {', '.join(unused)} from the checkpoint, not from the command line")
 else:
     cfg = Config(vocab_size=meta["vocab_size"], block_size=args.block_size, n_layer=args.n_layer,
                  n_embd=args.n_embd, n_head=args.n_head, dropout=args.dropout)
@@ -230,6 +276,16 @@ else:
     start_step, best_val = 0, float("inf")
     history = []                                     # one entry per eval, saved to runs/<name>.json
     t0 = time.time()
+
+# The evals take evenly spaced windows from every file (fixed_windows). A file shorter than this gives
+# a step of 0 between them: every eval would score one window 50 x batch_size times and print it as
+# the loss of the file. (A training window then fits too.)
+need = EVAL_BATCHES * batch_size + cfg.block_size + 1
+small = [f"{name}.bin ({len(data):,} tokens)" for name, data in eval_sets.items() if len(data) < need]
+if small:
+    parser.error(f"too little data for {batch_size} x {cfg.block_size} windows: {', '.join(small)}. Every eval takes "
+                 f"{EVAL_BATCHES} batches of windows from each file, and for those to start at different tokens "
+                 f"a file needs {need:,} tokens")
 
 # Fixed eval windows, chosen once: every eval scores the same text, so a change between two evals
 # comes from the model, not from which windows were drawn. Measured on the 118k vs 122k checkpoints:
@@ -255,22 +311,21 @@ print(f"tokens seen at end: {max_iters*batch_size*cfg.block_size/1e6:.0f}M "
 
 def write_run_log():
     """runs/<name>.json: settings and loss history so far, rewritten at every stop and at the end."""
-    log = ROOT / "runs" / f"{args.name}.json"
-    log.parent.mkdir(exist_ok=True)
-    log.write_text(json.dumps({"name": args.name,
-                               "config": asdict(cfg),
-                               "data": rel(data_dir, ROOT),
-                               "params": n_params,
-                               "params_non_emb": n_params_non_emb,
-                               "batch_size": batch_size,
-                               "max_iters": max_iters,
-                               "max_lr": max_lr,
-                               "deterministic": deterministic,
-                               "seq_warmup": seq_warmup,
-                               "train_time": time.time() - t0,
-                               "best_val": best_val,
-                               "history": history}, indent=2))
-    return log
+    run_log.parent.mkdir(exist_ok=True)
+    run_log.write_text(json.dumps({"name": args.name,
+                                   "config": asdict(cfg),
+                                   "data": rel(data_dir, ROOT),
+                                   "params": n_params,
+                                   "params_non_emb": n_params_non_emb,
+                                   "batch_size": batch_size,
+                                   "max_iters": max_iters,
+                                   "max_lr": max_lr,
+                                   "deterministic": deterministic,
+                                   "seq_warmup": seq_warmup,
+                                   "train_time": time.time() - t0,
+                                   "best_val": best_val,
+                                   "history": history}, indent=2))
+    return run_log
 
 # When this session ends: --hours / --until set a deadline, Ctrl+C asks for a stop.
 # Either way the loop stops at the top of a step, saves <name>_last.pt and exits; --resume continues.
@@ -278,7 +333,7 @@ deadline = None
 if args.hours is not None:
     deadline = time.time() + args.hours * 3600
 if args.until is not None:
-    h, m = map(int, args.until.split(":"))
+    h, m = args.until
     end = datetime.now().replace(hour=h, minute=m, second=0, microsecond=0)
     if end <= datetime.now():
         end += timedelta(days=1)
@@ -295,9 +350,19 @@ def request_stop(signum, frame):
     print("\nCtrl+C: saving and stopping at the next step (Ctrl+C again: quit without saving)")
 signal.signal(signal.SIGINT, request_stop)
 
+# --overwrite: the old run's latest state and log go now, not when this run first writes them. Until then a
+# crash would leave the old <name>_last.pt next to the new <name>.pt, and --resume would continue the old run.
+# Here, after everything above has loaded: a command that fails earlier has deleted nothing.
+if args.overwrite:
+    for old in (ckpt_last, run_log):
+        old.unlink(missing_ok=True)
+
 mark_t, mark_it, tok_s = time.time(), start_step, 0.0      # training speed, without eval and saving
 for it in range(start_step, max_iters + 1):
-    if it % eval_every == 0 and it > mark_it:
+    # An eval every eval_every steps, and one of the finished model: max_iters need not be a multiple of
+    # eval_every, and without the second part the last steps of such a run would never be scored.
+    eval_now = it % eval_every == 0 or it == max_iters
+    if eval_now and it > mark_it:
         if device == "cuda":
             torch.cuda.synchronize()                # GPU runs ahead of Python: wait before reading the clock
         tok_s = (it - mark_it) * batch_size * cfg.block_size / (time.time() - mark_t)
@@ -323,7 +388,7 @@ for it in range(start_step, max_iters + 1):
     for group in opt.param_groups:
         group["lr"] = lr
 
-    if it % eval_every == 0:
+    if eval_now:
         l = estimate_loss()
         history.append({"step": it, **l, "lr": lr, "time": time.time() - t0, "tok_s": tok_s})
         # loss per character: a fair TR vs EN comparison, since a token covers a different amount of text

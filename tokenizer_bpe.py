@@ -38,7 +38,7 @@ else:
         special_tokens=[EOT],
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
         show_progress=True,
-    ) 
+    )
     # train on documents split at EOT, so the separator string never enters the merge statistics
     tokenizer.train_from_iterator(text.split(EOT), trainer)
     tokenizer.save(str(TOKENIZER_FILE))
@@ -53,8 +53,8 @@ samples = [
     "Emoji test: 🚀 汉字 also survive.",
 ]
 for s in samples:
-  print(f"\n{s}")
-  print("", tokenizer.encode(s).tokens)
+    print(f"\n{s}")
+    print("", tokenizer.encode(s).tokens)
 
 # --- encode the whole corpus ---
 ids = tokenizer.encode(text).ids

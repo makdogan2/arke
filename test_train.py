@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -52,6 +53,7 @@ class TestCheckpointGuard(unittest.TestCase):
     def trained(self, name):
         """A stand-in for a trained checkpoint: the guard only looks at whether the file exists."""
         path = self.folder / name
+        path.parent.mkdir(exist_ok=True)                   # "runs/x.json" needs the folder "runs" first
         path.write_bytes(b"a trained model")
         return path
 
@@ -61,7 +63,9 @@ class TestCheckpointGuard(unittest.TestCase):
 
     def assert_passed_guard(self, result):
         self.assertNotIn("is taken", result.stderr)
-        self.assertIn("meta.json", result.stderr)          # it went on and failed on the missing data folder
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("data/meta.json is not on disk", result.stderr)   # it went on and stopped at the missing data folder
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_stops_when_the_best_checkpoint_is_on_disk(self):
         ckpt = self.trained("x.pt")
@@ -73,13 +77,22 @@ class TestCheckpointGuard(unittest.TestCase):
         self.assert_stopped_by_guard(self.train("--name", "x"))
         self.assertEqual(ckpt.read_bytes(), b"a trained model")
 
+    def test_stops_when_only_the_run_log_is_on_disk(self):
+        log = self.trained("runs/x.json")                  # the checkpoints were deleted, the log was kept for the plots
+        result = self.train("--name", "x")
+        self.assert_stopped_by_guard(result)
+        self.assertIn("runs/x.json on disk", result.stderr)
+        self.assertEqual(log.read_bytes(), b"a trained model")
+
     def test_a_free_name_passes(self):
         self.trained("x.pt")
         self.assert_passed_guard(self.train("--name", "y"))
 
-    def test_overwrite_passes(self):
-        self.trained("x.pt")
+    def test_overwrite_passes_and_deletes_nothing_when_the_run_cannot_start(self):
+        files = [self.trained(name) for name in ("x.pt", "x_last.pt", "runs/x.json")]
         self.assert_passed_guard(self.train("--name", "x", "--overwrite"))
+        for f in files:                                    # the data folder is missing: the old run is still there
+            self.assertEqual(f.read_bytes(), b"a trained model", f.name)
 
     def test_resume_without_a_checkpoint_says_what_is_missing(self):
         result = self.train("--name", "x", "--resume")
@@ -154,6 +167,7 @@ NOTE = "note: no CUDA found, training on the CPU in fp32 without torch.compile"
 SETS = ("train", "val", "val_tr", "val_en")
 # train.py's settings that have no argument
 WARMUP, MAX_LR, MIN_LR = 200, 6e-4, 6e-5
+ODD = 35                                      # --max-iters of the run whose last step is not a multiple of EVERY
 
 
 class TestTrainingLoop(unittest.TestCase):
@@ -189,6 +203,12 @@ class TestTrainingLoop(unittest.TestCase):
         for name, ids in cls.data.items():
             ids.tofile(folder / "data" / f"{name}.bin")
 
+        # an older run under the name "ow", for the run that starts over with --overwrite
+        (folder / "runs").mkdir()
+        for name in ("ow.pt", "ow_last.pt", "runs/ow.json"):
+            (folder / name).write_bytes(b"an older run")
+
+        cls.until = f"{datetime.now() - timedelta(minutes=2):%H:%M}"
         env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1")     # no CUDA for train.py, also on a machine that has it
 
         def run(args):
@@ -201,8 +221,11 @@ class TestTrainingLoop(unittest.TestCase):
 
         jobs = {
             "full": [["--name", "full"] + ARGS],                                    # dropout 0.2, Config's default
-            # the same run, stopped at step 20 and continued
-            "part": [["--name", "part", "--stop-at", "20"] + ARGS, ["--name", "part", "--resume"]],
+            # the same run, stopped at step 20, continued by a session whose time is up at once, and continued
+            # again (the two extra arguments of the last call are not used: a resume takes them from the checkpoint)
+            "part": [["--name", "part", "--stop-at", "20"] + ARGS,
+                     ["--name", "part", "--resume", "--hours", "0"],
+                     ["--name", "part", "--resume", "--max-iters", "999", "--seed", "5"]],
             # half-length windows for the first 30 steps; stopped inside them and continued
             "warm": [["--name", "warm", "--dropout", "0", "--seq-warmup", "30", "--stop-at", "20"] + ARGS,
                      ["--name", "warm", "--resume"]],
@@ -210,6 +233,15 @@ class TestTrainingLoop(unittest.TestCase):
             # the same run as "full", with 36 ms of time: that is over during the first eval, so the run stops
             # at step 1 (a faster machine gets a few steps further), saves and is then continued
             "timed": [["--name", "timed", "--hours", "0.00001"] + ARGS, ["--name", "timed", "--resume"]],
+            # 35 steps with an eval every 10: the last step is not a multiple of --eval-every (the later
+            # --max-iters replaces the one in ARGS)
+            # It also gets a clock time to stop at: two minutes ago, which train.py reads as tomorrow's,
+            # so the run is over long before it.
+            "odd": [["--name", "odd", "--until", cls.until] + ARGS + ["--max-iters", str(ODD)]],
+            # starts over under a name that is taken, and stops before its first save at step 10
+            "ow": [["--name", "ow", "--overwrite", "--stop-at", "5"] + ARGS],
+            # 50 batches of 4096 windows do not fit in the tiny files
+            "few": [["--name", "few"] + ARGS + ["--batch_size", "4096"]],
         }
         with ThreadPoolExecutor(max_workers=5) as pool:
             cls.results = dict(zip(jobs, pool.map(lambda calls: chain(*calls), jobs.values())))
@@ -232,12 +264,12 @@ class TestTrainingLoop(unittest.TestCase):
             losses.append(model(buf[:, :-1].contiguous(), buf[:, 1:].contiguous())[1].item())
         return torch.tensor(losses).mean().item()
 
-    def trained_here(self, dropout=0.2, seq_warmup=0):
-        """The model, the optimizer and the evals after STEPS steps of train.py's recipe: seed 1337, AdamW
+    def trained_here(self, dropout=0.2, seq_warmup=0, steps=STEPS):
+        """The model, the optimizer and the evals after `steps` steps of train.py's recipe: seed 1337, AdamW
         (betas 0.9 / 0.95, weight decay 0.1), a learning rate that rises linearly (40 steps are inside the
         warmup), gradients clipped to norm 1, random windows of the train file. With seq_warmup the first
-        steps take half-length windows, twice as many."""
-        key = (dropout, seq_warmup)
+        steps take half-length windows, twice as many. An eval every EVERY steps and one after the last step."""
+        key = (dropout, seq_warmup, steps)
         if key in self.reference:
             return self.reference[key]
         ids = self.data["train"]
@@ -245,17 +277,17 @@ class TestTrainingLoop(unittest.TestCase):
         model = Arke0(Config(vocab_size=self.meta["vocab_size"], block_size=T, dropout=dropout, **SIZE))
         opt = torch.optim.AdamW(model.parameters(), lr=MAX_LR, betas=(0.9, 0.95), weight_decay=0.1)
         evals = {}
-        for it in range(STEPS + 1):
+        for it in range(steps + 1):
             lr = MAX_LR * (it + 1) / WARMUP
             for group in opt.param_groups:
                 group["lr"] = lr
-            if it % EVERY == 0:
+            if it % EVERY == 0 or it == steps:
                 model.eval()
                 with torch.no_grad():
                     evals[it] = {name: self.eval_loss(model, self.data[name]) for name in SETS}
                 evals[it]["lr"] = lr
                 model.train()
-            if it == STEPS:
+            if it == steps:
                 break
             t, b = (T // 2, 2 * B) if it < seq_warmup else (T, B)
             starts = torch.randint(len(ids) - t - 1, (b,)).tolist()
@@ -296,7 +328,7 @@ class TestTrainingLoop(unittest.TestCase):
     def test_the_first_line_says_that_this_is_the_cpu_path(self):
         for job, runs in self.results.items():
             for i in range(len(runs)):
-                if (job, i) == ("timed", 1):  # may have had nothing to continue: its own test looks at it
+                if (job, i) in (("timed", 1), ("few", 0)):   # may have had nothing to continue / is refused: own tests
                     continue
                 with self.subTest(job=job, run=i):
                     self.assertTrue(self.output(job, i).startswith(NOTE), self.output(job, i)[:200])
@@ -334,8 +366,16 @@ class TestTrainingLoop(unittest.TestCase):
         _, _, evals = self.trained_here()
         self.assertIn("--stop-at 20: quitting without finishing", self.output("part", 0))
         # it stopped before the eval of step 20: the best val so far is that of step 10
-        self.assertIn(f"resumed part_last.pt at step 20 | best val {evals[10]['val']:.4f}", self.output("part", 1))
+        resumed = f"resumed part_last.pt at step 20 | best val {evals[10]['val']:.4f}"
+        # the session without time stops where it started and leaves the checkpoint as it is for the next one
+        self.assertIn(resumed, self.output("part", 1))
+        self.assertIn(f"stopped at step 20/{STEPS}, continue with: train.py --name part --resume", self.output("part", 1))
+        self.assertIn(resumed, self.output("part", 2))
         self.assert_same_run("part")
+        # the last call asked for 999 steps and another seed: neither is used, and the run says so
+        self.assertIn("note: --resume takes --seed, --max-iters from the checkpoint, not from the command line",
+                      self.output("part", 2))
+        self.assertNotIn("note: --resume takes", self.output("warm", 1))        # a plain --resume has nothing to say
 
     def assert_same_run(self, other):
         """Every file of the run `other` holds what the files of the uninterrupted run "full" hold."""
@@ -430,12 +470,85 @@ class TestTrainingLoop(unittest.TestCase):
 
     def test_a_checkpoint_from_the_gpu_is_not_continued_on_the_cpu(self):
         ckpt = self.load("full_last.pt")
+        ckpt["step"], ckpt["history"] = 30, ckpt["history"][:3]   # as saved at step 30: a finished run is refused earlier
         ckpt["rng"]["cuda"] = ckpt["rng"]["cpu"]                  # a GPU run saves the CUDA generator too
         torch.save(ckpt, self.folder / "gpu_last.pt")
         r = self.run_train(["--name", "gpu", "--resume"])
         self.assertEqual(r.returncode, 2, r.stderr[-400:])
         self.assertIn("gpu_last.pt was trained on the GPU and this machine would continue it on the CPU", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
+
+    def test_the_last_step_is_evaluated_when_it_is_not_a_multiple_of_eval_every(self):
+        model, _, evals = self.trained_here(steps=ODD)
+        out = self.output("odd")
+        last = self.load("odd_last.pt")
+        self.assertEqual([h["step"] for h in last["history"]], [0, 10, 20, 30, ODD])
+        for h in last["history"]:
+            for name in SETS + ("lr",):
+                self.assertAlmostEqual(h[name], evals[h["step"]][name], places=5, msg=f"step {h['step']}, {name}")
+        # the speed of the last five steps was measured too: a number of its own, not the one of the eval before
+        speeds = [h["tok_s"] for h in last["history"]]
+        self.assertGreater(speeds[-1], 0)
+        self.assertNotEqual(speeds[-1], speeds[-2])
+        # --until: the session would stop at the time given, hour and minute in place
+        self.assertRegex(out, rf"this session stops at \d\d\.\d\d {self.until}\n")
+        self.assertIn(f"step {ODD:5d} | train {evals[ODD]['train']:.4f} | val {evals[ODD]['val']:.4f} |", out)
+        self.assert_same_weights(last["model"], model)
+        # the loss still falls, so the best checkpoint is the finished model, not the one of step 30
+        best = self.load("odd.pt")
+        self.assertEqual(best["step"], ODD)
+        self.assert_same_weights(best["model"], model)
+        self.assertIn(f"saved: odd_last.pt | best: odd.pt (val {evals[ODD]['val']:.4f})", out)
+        log = json.loads((self.folder / "runs" / "odd.json").read_text(encoding="utf-8"))
+        self.assertEqual([h["step"] for h in log["history"]], [0, 10, 20, 30, ODD])
+
+    def test_a_finished_run_is_not_continued_and_its_files_stay_as_they_are(self):
+        files = [self.folder / name for name in ("full_last.pt", "full.pt", "runs/full.json")]
+        before = [f.read_bytes() for f in files]
+        r = self.run_train(["--name", "full", "--resume"])
+        self.assertEqual(r.returncode, 2, r.stderr[-400:])
+        self.assertIn(f"full_last.pt is a finished run (step {STEPS} of {STEPS}): nothing to continue", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual([f.read_bytes() for f in files], before)
+
+    def test_a_run_that_ended_without_the_eval_of_its_last_step_gets_it_from_a_resume(self):
+        # as train.py left such a run before it evaluated the last step: at step 35, the last eval at step 30
+        odd = self.load("odd_last.pt")
+        old = dict(odd, history=odd["history"][:-1], best_val=min(h["val"] for h in odd["history"][:-1]))
+        torch.save(old, self.folder / "old_last.pt")
+        r = self.run_train(["--name", "old", "--resume"])
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        self.assertIn(f"resumed old_last.pt at step {ODD} | best val {old['best_val']:.4f}", r.stdout)
+        new = self.load("old_last.pt")
+        self.assertEqual(self.without_clock(new["history"]), self.without_clock(odd["history"]))   # step 35 once, the same losses
+        self.assertEqual((new["step"], new["best_val"]), (ODD, odd["best_val"]))
+        for k in odd["model"]:                                    # no training step was added
+            self.assertTrue(torch.equal(new["model"][k], odd["model"][k]), k)
+        self.assertEqual(self.load("old.pt")["step"], ODD)        # and it is the best model of the run
+
+    def test_overwrite_removes_the_old_run_before_the_first_save(self):
+        self.assertIn("--stop-at 5: quitting without finishing", self.output("ow"))
+        # stopped before its first save: what is on disk is the new run alone, an untrained best model
+        self.assertFalse((self.folder / "ow_last.pt").exists())   # a --resume cannot pick up the older run
+        self.assertFalse((self.folder / "runs" / "ow.json").exists())
+        new = self.load("ow.pt")
+        self.assertEqual((new["step"], [h["step"] for h in new["history"]]), (0, [0]))
+        r = self.run_train(["--name", "ow", "--resume"])
+        self.assertEqual(r.returncode, 2, r.stderr[-400:])
+        self.assertIn("ow_last.pt, and that file is not on disk", r.stderr)
+
+    def test_files_too_short_for_the_eval_windows_are_refused_before_anything_is_written(self):
+        r = self.results["few"][0]
+        self.assertEqual(r.returncode, 2, r.stderr[-400:])
+        self.assertTrue(r.stdout.startswith(NOTE), r.stdout[:200])
+        need = 50 * 4096 + T + 1
+        self.assertIn(f"too little data for 4096 x {T} windows: train.bin ({len(self.data['train']):,} tokens), ", r.stderr)
+        self.assertIn(f"a file needs {need:,} tokens", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        for name in ("few.pt", "few_last.pt", "runs/few.json"):
+            self.assertFalse((self.folder / name).exists(), name)
+        # the real run is on the other side of the limit: its shortest file has room for the windows
+        self.assertGreaterEqual(min(len(ids) for ids in self.data.values()), 50 * B + T + 1)
 
 
 if __name__ == "__main__":

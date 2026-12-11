@@ -3,10 +3,9 @@ import re
 import sys
 from pathlib import Path
 
-from textclean import strip_reference_sections
+from textclean import EOT, strip_reference_sections
 
 ROOT = Path(__file__).parent
-EOT = "<|endoftext|>"
 
 # "width: 20em; font-size: 100%;" -> at least two "name: value;" pairs on one line
 CSS_PAIR = re.compile(r"[a-z-]+\s*:\s*[^;:\n]{1,40};")

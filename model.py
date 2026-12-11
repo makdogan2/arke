@@ -30,7 +30,7 @@ class MultiHeadAttention(nn.Module):
     def forward(self, x):
         B, T, C = x.shape
         q, k, v = self.qkv(x).split(C, dim=2)
-        # (B, T, C) -> (B, kafa, T, kafa_boyutu)
+        # (B, T, C) -> (B, heads, T, head_size)
         q = q.view(B, T, self.n_head, C // self.n_head).transpose(1, 2)
         k = k.view(B, T, self.n_head, C // self.n_head).transpose(1, 2)
         v = v.view(B, T, self.n_head, C // self.n_head).transpose(1, 2)
@@ -95,7 +95,7 @@ class Block(nn.Module):
         self.ff  = FeedForward(cfg)
 
     def forward(self, x):
-        x = x + self.attn(self.ln1(x))   # önce normalize, sonra topla
+        x = x + self.attn(self.ln1(x))   # normalize first, then add (pre-norm)
         x = x + self.ff(self.ln2(x))
         return x
 
@@ -132,8 +132,8 @@ class Arke0(nn.Module):
         B, T = idx.shape
         pos = torch.arange(T, device=idx.device)
         x = self.drop(self.tok_emb(idx) + self.pos_emb(pos))
-        for blok in self.blocks:
-            x = blok(x)
+        for block in self.blocks:
+            x = block(x)
 
         if targets is not None:      # training and evaluation: a score for every position, (B, T, vocab)
             logits = self.head(self.ln_f(x))
@@ -158,8 +158,8 @@ class Arke0(nn.Module):
         instead of being computed again at every step."""
         pos = torch.arange(start, start + idx_new.size(1), device=idx_new.device)
         x = self.drop(self.tok_emb(idx_new) + self.pos_emb(pos))
-        for blok, cache in zip(self.blocks, caches):
-            x = blok.forward_cached(x, cache, start)
+        for block, cache in zip(self.blocks, caches):
+            x = block.forward_cached(x, cache, start)
         return self.head(self.ln_f(x[:, -1:, :]))
 
     @torch.no_grad()
@@ -183,7 +183,7 @@ class Arke0(nn.Module):
         caches = [{} for _ in self.blocks] if kv_cache else None    # one table of keys and values per block
         n_cached = 0                                                 # how many positions are in the tables
         for _ in range(max_new_tokens):
-            idx_kirp = idx[:, -self.cfg.block_size:]   # pencereyi aşma
+            window = idx[:, -self.cfg.block_size:]     # at most block_size tokens: the position table ends there
             if caches is not None and idx.size(1) > self.cfg.block_size:
                 caches = None                           # the window slides from here on: the tables no longer fit
             if caches is not None:
@@ -191,12 +191,12 @@ class Arke0(nn.Module):
                 logits = self.forward_cached(idx[:, n_cached:], caches, n_cached)
                 n_cached = idx.size(1)
             else:
-                logits, _ = self(idx_kirp)
-            logits = logits[:, -1, :]                   # sadece son pozisyon
+                logits, _ = self(window)
+            logits = logits[:, -1, :]                   # (B, 1, vocab) -> (B, vocab)
             if repetition_penalty is not None:
-                seen = logits.gather(1, idx_kirp)       # the scores of the tokens this row has already seen
+                seen = logits.gather(1, window)         # the scores of the tokens this row has already seen
                 seen = torch.where(seen > 0, seen / repetition_penalty, seen * repetition_penalty)
-                logits = logits.scatter(1, idx_kirp, seen)   # a token seen twice gets the same value twice: penalized once
+                logits = logits.scatter(1, window, seen)     # a token seen twice gets the same value twice: penalized once
             logits = logits / temperature
             if top_k is not None:
                 v, _ = torch.topk(logits, min(top_k, logits.size(-1)))   # a k above the vocabulary keeps every token
@@ -208,11 +208,11 @@ class Arke0(nn.Module):
                 sorted_logits[before >= top_p] = -float('inf')          # the most likely token always stays (before = 0)
                 logits = logits.scatter(1, order, sorted_logits)       # put the scores back in vocabulary order
             probs = F.softmax(logits, dim=-1)
-            sonraki = torch.multinomial(probs, num_samples=1)
+            next_token = torch.multinomial(probs, num_samples=1)
             if stop_token is not None:
-                sonraki[done] = stop_token               # a finished row only repeats the stop token
-                done |= sonraki[:, 0] == stop_token      # rows that just sampled it are finished now
-            idx = torch.cat((idx, sonraki), dim=1)
+                next_token[done] = stop_token            # a finished row only repeats the stop token
+                done |= next_token[:, 0] == stop_token   # rows that just sampled it are finished now
+            idx = torch.cat((idx, next_token), dim=1)
             if done.all():                               # every row finished: nothing left to generate
                 break
         return idx

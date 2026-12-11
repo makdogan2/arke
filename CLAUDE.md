@@ -51,7 +51,9 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   `textclean.normalize_whitespace`, tokenized with the same `bpe_16384.json` as `data/`).
   `data/` is the pre-cleaning version that `arke0_web` was trained on.
 - `train.py --data <folder>` reads those files with memmap; `--resume` continues from `<name>_last.pt`.
-  A new run stops if `<name>.pt` or `<name>_last.pt` is on disk (17 Nov); `--overwrite` replaces them.
+  A new run stops if `<name>.pt`, `<name>_last.pt` or (11 Dec) the run log `runs/<name>.json` is on disk
+  (17 Nov); `--overwrite` replaces them, and since 11 Dec it deletes the old `_last.pt` and run log right
+  before the first step (before, they stayed until the new run first wrote them).
   `--resume` without a `<name>_last.pt` stops with a message. The sample printed at the end of a run is
   generated in eval mode (17 Nov; before that dropout stayed on, which only matters for dropout > 0).
   `torch.compile` needs `triton-windows` (installed); `--no-compile` turns it off.
@@ -62,6 +64,13 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   since the change (`da929fa`): the check on Windows (old and new script, 60 steps, `--deterministic`, bit-identical
   `_last.pt`) is in DEFTER.md, 9 Dec. A checkpoint saved on the GPU is not continued on the CPU, or the
   other way round (`--resume` stops with a message).
+  Since 11 Dec (not run on a GPU; the CI result is not recorded here yet): the last step is always evaluated, also when
+  `--max-iters` is not a multiple of `--eval-every` (a run where it is one is unchanged); `--resume` refuses
+  a finished run (before, it added a second history row for the last step) and prints a `note:` naming
+  the arguments it takes from the checkpoint instead of the command line; numbers that cannot work
+  (`--eval-every 0`, `--save-every 0`, `--batch_size 0`, `--until 25:00`, an `--n_embd` that `--n_head` does
+  not divide, a `--dropout` outside 0..1) are refused before anything is loaded; a missing data folder and
+  files too short for 50 batches of eval windows are refused in one line.
   `--block_size` / `--batch_size` (defaults 256 / 64) and `--seq-warmup N` (half-length windows, twice
   as many, for the first N steps; 14 Nov) exist; with all three at their defaults a run is bit-identical
   to the train.py before them.
@@ -86,16 +95,18 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   than `block_size` (positions are absolute). `sample_stats.py --kv-cache` uses it: 49.6 s -> 7.1 s
   for 500 x 256 tokens, 12.5 GB -> 1.6 GB reserved. No gain for a single prompt.
 - Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure`
-  (139 tests since 9 Dec, CPU, about 29 s on the Mac). `test_model.py` covers `forward` (also against
+  (145 tests since 11 Dec, CPU, 46 to 50 s on the Mac). `test_model.py` covers `forward` (also against
   the same computation written out from the state_dict), the loss, the state_dict names, `generate`,
   the sampling rules (the probabilities top_k / top_p / temperature / repetition penalty give on fixed
   scores) and the KV cache on a tiny untrained model; `test_train.py` covers the checkpoint guard
   without data or GPU, `get_lr` (taken out of train.py's text, train.py itself is not run) and, since
-  9 Dec, the training loop (`TestTrainingLoop`, 12 tests: train.py run from start to end with CUDA hidden
-  on a tiny data folder, 40 steps; weights, evals, checkpoints and the run log against the same training
-  written out in the test, and a stopped run continued with `--resume` bit for bit; it catches 54 of 55
-  single mistakes written into copies of train.py; first ran in CI on 9 Dec, `da929fa`, green, the test
-  step took 70 s);
+  9 Dec, the training loop (`TestTrainingLoop`, 17 tests since 11 Dec: train.py run from start to end with
+  CUDA hidden on a tiny data folder, 40 steps; weights, evals, checkpoints and the run log against the same
+  training written out in the test, a stopped run continued with `--resume` bit for bit, and since 11 Dec
+  a run of 35 steps whose last step is not a multiple of `--eval-every`, a finished run, `--overwrite` and
+  files too short for the eval windows; it catches 83 of 84
+  single mistakes written into copies of train.py (54 of 55 on 9 Dec); first ran in CI on 9 Dec, `da929fa`, green, the test
+  step took 70 s; the 11 Dec tests have not run in CI);
   `test_clean.py` every rule of `textclean.py`; `test_prep.py` (5 Dec) data_prep's resume, duplicate
   filter and tokenizer stamp in a temp folder; `test_cli.py` (21 Nov) runs the scripts' command lines
   (`--help`, refused arguments, files that must not be replaced, and since 8 Dec `plot_scaling.py` on
@@ -117,6 +128,10 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   reference for the planned `arke.c`. `check_np.py` compares it with PyTorch on random numbers and,
   since 5 Dec, exits with an error when a row is above its limit: run it after changing `model.py`'s
   forward or `arke_np.py` (about 2 s, CPU, no checkpoint). `C.md` is the plan for learning C.
+- `sample.py` stops with one sentence when `<name>.pt` is not on disk (11 Dec). `sample_stats.py` refuses
+  `--n 0`, `--batch 0` and an `--n` below the number of `--prompts`; `quantize.py` refuses `--group 0`.
+  `model.py` has no Turkish names left (11 Dec: `block`, `window`, `next_token`; same weights, logits and
+  generated tokens as before in 5 seeds x 5 sampling settings).
 - `generate` refuses a model in train mode (5 Dec: an assert; call `model.eval()` first, also for
   dropout 0) and treats a `top_k` above the vocabulary as "keep every token".
 - `experiments/`: scripts from the learning phase (char tokenizer, BPE demos, attention). Not

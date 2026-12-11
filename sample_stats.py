@@ -53,6 +53,12 @@ if args.repetition_penalty is not None and args.repetition_penalty <= 0:
     parser.error("--repetition_penalty must be above 0: generate divides the logits by it")
 if args.top_k < 0:
     parser.error("--top_k must be 0 (off) or a positive number of tokens")
+if args.n < 1 or args.batch < 1:
+    parser.error("--n and --batch must be at least 1: the samples per model, and how many are generated together")
+if args.tokens < 0:
+    parser.error("--tokens must be at least 0: the new tokens per sample")
+if args.prompts and args.n < len(args.prompts):
+    parser.error(f"--n {args.n} is fewer than the {len(args.prompts)} prompts: every prompt needs at least one sample")
 device = "cuda" if torch.cuda.is_available() else "cpu"
 if device == "cpu":     # slow, and only for small models and tests; said aloud, the tables below look the same as the GPU's
     print("note: no CUDA found, running on the CPU in fp32: the numbers and samples will not match the GPU's (bf16) digit for digit")

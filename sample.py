@@ -32,6 +32,9 @@ if args.top_k < 0:
 if args.tokens < 1:
     parser.error("--tokens must be at least 1")
 CKPT = ROOT / f"{args.name}.pt"
+if not CKPT.exists():
+    parser.error(f"{CKPT.name} is not on disk. Checkpoints are not in git: train one with train.py, "
+                 "or pass the --name of one you have (without .pt)")
 EOT = "<|endoftext|>"
 
 device = ("cuda" if torch.cuda.is_available()

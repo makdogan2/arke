@@ -64,7 +64,7 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   since the change (`da929fa`): the check on Windows (old and new script, 60 steps, `--deterministic`, bit-identical
   `_last.pt`) is in DEFTER.md, 9 Dec. A checkpoint saved on the GPU is not continued on the CPU, or the
   other way round (`--resume` stops with a message).
-  Since 11 Dec (not run on a GPU; the CI result is not recorded here yet): the last step is always evaluated, also when
+  Since 11 Dec (not run on a GPU; CI green, `eae3a64`): the last step is always evaluated, also when
   `--max-iters` is not a multiple of `--eval-every` (a run where it is one is unchanged); `--resume` refuses
   a finished run (before, it added a second history row for the last step) and prints a `note:` naming
   the arguments it takes from the checkpoint instead of the command line; numbers that cannot work
@@ -95,8 +95,8 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   than `block_size` (positions are absolute). `sample_stats.py --kv-cache` uses it: 49.6 s -> 7.1 s
   for 500 x 256 tokens, 12.5 GB -> 1.6 GB reserved. No gain for a single prompt.
 - Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure test_sample`
-  (155 tests since 11 Dec, 63 to 78 s on the Mac; 145 in commit `eae3a64`, whose CI run is green, test step 93 s;
-  the 10 after it are in the commit after it and have not run in CI). `test_model.py` covers `forward` (also against
+  (155 tests since 11 Dec, 63 to 78 s on the Mac; CI green for both 11 Dec commits: `eae3a64` with 145 tests,
+  test step 93 s, and `d6a5443` with 155, test step 148 s). `test_model.py` covers `forward` (also against
   the same computation written out from the state_dict), the loss, the state_dict names, `generate`,
   the sampling rules (the probabilities top_k / top_p / temperature / repetition penalty give on fixed
   scores) and the KV cache on a tiny untrained model; `test_train.py` covers the checkpoint guard
@@ -115,7 +115,8 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   11 Dec `plot_seq_warmup.py` on made-up run logs) as copies in a temp folder;
   `test_sample.py` (11 Dec, 8 tests) runs `sample.py` from start to end on a tiny model and compares
   its texts with the same sampling done in the test, on the device `sample.py` picks with CUDA hidden (MPS on
-  the Mac, CPU elsewhere); it has not run on Windows;
+  the Mac, CPU elsewhere); it first ran on Windows in CI on 11 Dec (`d6a5443`, green; only the step's result was
+  read, so whether a text there held a carriage return, the case its byte reading is for, is not known);
   `test_measure.py` (7 Dec, 30 tests; 31 since 8 Dec) runs `quantize.py`, `sample_stats.py` and `blind_pairs.py` from
   start to end as copies in a temp folder, with CUDA hidden (the CPU path, fp32), on tiny models and a
   tiny data folder it builds, and compares what they print with the same computation written out in the

@@ -59,6 +59,13 @@ if args.tokens < 0:
     parser.error("--tokens must be at least 0: the new tokens per sample")
 if args.prompts and args.n < len(args.prompts):
     parser.error(f"--n {args.n} is fewer than the {len(args.prompts)} prompts: every prompt needs at least one sample")
+# the files this run reads: a missing one gets one sentence here, not a traceback after the real text is scored
+missing = [f"{name}.pt" for name in args.names if not (ROOT / f"{name}.pt").exists()]
+if missing:
+    parser.error(f"not on disk: {', '.join(missing)}. Checkpoints are not in git: train one with train.py, "
+                 "or pass the names of those you have (without .pt)")
+if not (ROOT / args.data / "meta.json").exists():
+    parser.error(f"{args.data}/meta.json is not on disk: --data must be a folder that data_prep.py wrote")
 device = "cuda" if torch.cuda.is_available() else "cpu"
 if device == "cpu":     # slow, and only for small models and tests; said aloud, the tables below look the same as the GPU's
     print("note: no CUDA found, running on the CPU in fp32: the numbers and samples will not match the GPU's (bf16) digit for digit")

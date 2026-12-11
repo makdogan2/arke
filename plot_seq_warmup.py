@@ -34,6 +34,8 @@ b = {h["step"]: h["val"] for h in base["history"]}
 w = {h["step"]: h["val"] for h in warm["history"]}
 steps = sorted(set(b) & set(w))
 after = [s for s in steps if s > switch]
+if not after:       # the warm run was stopped inside its warmup, or the two logs share no later eval
+    sys.exit(f"{args.base} and {args.warm} have no eval in common after the switch at step {switch}: nothing to compare yet")
 gap = [w[s] - b[s] for s in after]
 print(f"switch at {switch}; first eval after it: {after[0]} gap {gap[0]:+.4f}; final {after[-1]} gap {gap[-1]:+.4f}")
 

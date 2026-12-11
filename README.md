@@ -69,7 +69,7 @@ Work is saved in small shards, so after a crash the same command continues where
 .venv\Scripts\python.exe train.py --name arke1      # train -> arke1.pt (best val), arke1_last.pt, runs/arke1.json
 .venv\Scripts\python.exe train.py --name arke1 --resume   # continue an interrupted run
 .venv\Scripts\python.exe sample.py --name arke1     # generate text from the checkpoint
-.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure   # tests: cleaning rules, model and generate, checkpoint guard, learning rate and the training loop, command lines, data pipeline, measuring scripts
+.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure test_sample   # tests: cleaning rules, model and generate, checkpoint guard, learning rate and the training loop, command lines, data pipeline, measuring scripts, sample.py
 .venv\Scripts\python.exe check_np.py               # arke_np.py (forward pass in plain NumPy) against PyTorch
 .venv\Scripts\python.exe quantize.py --scheme asym  # fake quantization at 16/8/4/2 bits -> loss table
 .venv\Scripts\python.exe quantize.py --scheme asym --bits 16 4 --packed --save arke0_web_q4.pt   # refused if that file is on disk: delete or rename it first
@@ -626,6 +626,7 @@ test_cli.py        tests for the scripts' command lines: --help works, arguments
 requirements.txt   the packages the code imports, at the versions the results were produced with
 .github/           workflows/tests.yml: GitHub Actions runs the tests and check_np.py at every push (Windows, CPU build of PyTorch)
 sample.py          text generation
+test_sample.py     tests for sample.py: run from start to end on a tiny model, its texts compared with the same sampling done in the test
 quantize.py        quantization from scratch: 8/4/2-bit loss table, 4-bit packing, --save / --load
 sample_stats.py    counts cleaned-away whitespace and repetition in generated samples, compares checkpoints
 blind_pairs.py     blind pairwise comparison of two sampling settings, judged by a person

@@ -114,6 +114,12 @@ if args.n < 1:
     parser.error("--n must be at least 1: it is the number of pairs to write")
 if args.tokens < 1:
     parser.error("--tokens must be at least 1: it is the most new tokens a continuation can get")
+# the files this run reads: a missing one gets one sentence here, not a traceback
+if not (ROOT / f"{args.name}.pt").exists():
+    parser.error(f"{args.name}.pt is not on disk. Checkpoints are not in git: train one with train.py, "
+                 "or pass the name of one you have (without .pt)")
+if not (ROOT / args.data / "meta.json").exists():
+    parser.error(f"{args.data}/meta.json is not on disk: --data must be a folder that data_prep.py wrote")
 device = "cuda" if torch.cuda.is_available() else "cpu"
 if device == "cpu":     # slow, and only for small models and tests; said aloud, the tables below look the same as the GPU's
     print("note: no CUDA found, running on the CPU in fp32: the numbers and samples will not match the GPU's (bf16) digit for digit")

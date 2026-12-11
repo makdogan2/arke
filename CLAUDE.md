@@ -94,8 +94,9 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   the recorded texts and numbers must stay reproducible. It stops applying once the sequence is longer
   than `block_size` (positions are absolute). `sample_stats.py --kv-cache` uses it: 49.6 s -> 7.1 s
   for 500 x 256 tokens, 12.5 GB -> 1.6 GB reserved. No gain for a single prompt.
-- Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure`
-  (145 tests since 11 Dec, CPU, 46 to 50 s on the Mac). `test_model.py` covers `forward` (also against
+- Tests: `.venv\Scripts\python.exe -m unittest test_clean test_model test_train test_cli test_prep test_measure test_sample`
+  (155 tests since 11 Dec, 63 to 78 s on the Mac; 145 in commit `eae3a64`, whose CI run is green, test step 93 s;
+  the 10 after it are in the commit after it and have not run in CI). `test_model.py` covers `forward` (also against
   the same computation written out from the state_dict), the loss, the state_dict names, `generate`,
   the sampling rules (the probabilities top_k / top_p / temperature / repetition penalty give on fixed
   scores) and the KV cache on a tiny untrained model; `test_train.py` covers the checkpoint guard
@@ -106,11 +107,15 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   a run of 35 steps whose last step is not a multiple of `--eval-every`, a finished run, `--overwrite` and
   files too short for the eval windows; it catches 83 of 84
   single mistakes written into copies of train.py (54 of 55 on 9 Dec); first ran in CI on 9 Dec, `da929fa`, green, the test
-  step took 70 s; the 11 Dec tests have not run in CI);
+  step took 70 s; an 18th test (11 Dec) sends Ctrl+C to a running train.py and checks the saved step: it is
+  skipped on Windows, so it never runs in CI);
   `test_clean.py` every rule of `textclean.py`; `test_prep.py` (5 Dec) data_prep's resume, duplicate
   filter and tokenizer stamp in a temp folder; `test_cli.py` (21 Nov) runs the scripts' command lines
-  (`--help`, refused arguments, files that must not be replaced, and since 8 Dec `plot_scaling.py` on
-  made-up run logs) as copies in a temp folder;
+  (`--help`, refused arguments, files that must not be replaced, and since 8 Dec `plot_scaling.py`, since
+  11 Dec `plot_seq_warmup.py` on made-up run logs) as copies in a temp folder;
+  `test_sample.py` (11 Dec, 8 tests) runs `sample.py` from start to end on a tiny model and compares
+  its texts with the same sampling done in the test, on the device `sample.py` picks with CUDA hidden (MPS on
+  the Mac, CPU elsewhere); it has not run on Windows;
   `test_measure.py` (7 Dec, 30 tests; 31 since 8 Dec) runs `quantize.py`, `sample_stats.py` and `blind_pairs.py` from
   start to end as copies in a temp folder, with CUDA hidden (the CPU path, fp32), on tiny models and a
   tiny data folder it builds, and compares what they print with the same computation written out in the
@@ -128,7 +133,9 @@ AI is my collaborator, not my replacement: I keep the understanding and the cont
   reference for the planned `arke.c`. `check_np.py` compares it with PyTorch on random numbers and,
   since 5 Dec, exits with an error when a row is above its limit: run it after changing `model.py`'s
   forward or `arke_np.py` (about 2 s, CPU, no checkpoint). `C.md` is the plan for learning C.
-- `sample.py` stops with one sentence when `<name>.pt` is not on disk (11 Dec). `sample_stats.py` refuses
+- `sample.py` stops with one sentence when `<name>.pt` is not on disk (11 Dec). So do `quantize.py`,
+  `sample_stats.py` and `blind_pairs.py` for a missing checkpoint, `--load` file or data folder, and
+  `plot_seq_warmup.py` for two logs with no eval in common after the switch (11 Dec). `sample_stats.py` refuses
   `--n 0`, `--batch 0` and an `--n` below the number of `--prompts`; `quantize.py` refuses `--group 0`.
   `model.py` has no Turkish names left (11 Dec: `block`, `window`, `next_token`; same weights, logits and
   generated tokens as before in 5 seeds x 5 sampling settings).

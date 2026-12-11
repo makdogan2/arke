@@ -49,6 +49,14 @@ if args.save and not args.packed:
 if args.save and (ROOT / args.save).exists():
     parser.error(f"{args.save} is already on disk and --save would replace it: "
                  "pick another file name, or delete or rename the old file first")
+# the files this run reads: a missing one gets one sentence here, not a traceback after the model is built
+source_file = ROOT / (args.load or f"{args.name}.pt")
+if not source_file.exists():
+    parser.error(f"{args.load or source_file.name} is not on disk. "
+                 + ("--load reads a file written by --save" if args.load else
+                    "Checkpoints are not in git: train one with train.py, or pass the name of one you have (without .pt)"))
+if not (ROOT / args.data / "meta.json").exists():
+    parser.error(f"{args.data}/meta.json is not on disk: --data must be a folder that data_prep.py wrote")
 device = "cuda" if torch.cuda.is_available() else "cpu"
 if device == "cpu":     # slow, and only for small models and tests; said aloud, the tables below look the same as the GPU's
     print("note: no CUDA found, running on the CPU in fp32: the numbers and samples will not match the GPU's (bf16) digit for digit")
@@ -107,7 +115,7 @@ def packed_bytes(packed):
     return sum(t.numel() * t.element_size() for p in packed.values() for t in (p["q"], p["scale"], p["low"]))
 
 # weights_only=True: only tensors, dicts, lists, numbers and strings can come out of the file, never code
-ckpt = torch.load(ROOT / (args.load or f"{args.name}.pt"), map_location="cpu", weights_only=True)
+ckpt = torch.load(source_file, map_location="cpu", weights_only=True)
 cfg = Config(**ckpt["config"])
 if args.window is not None and not 0 < args.window <= cfg.block_size:
     parser.error(f"--window must be between 1 and the model's block_size ({cfg.block_size}): "

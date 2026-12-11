@@ -16,6 +16,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -210,6 +211,8 @@ class TestTrainingLoop(unittest.TestCase):
 
         cls.until = f"{datetime.now() - timedelta(minutes=2):%H:%M}"
         env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1")     # no CUDA for train.py, also on a machine that has it
+
+        cls.env = env
 
         def run(args):
             return subprocess.run([sys.executable, "train.py", *args], cwd=folder, env=env, capture_output=True,
@@ -549,6 +552,43 @@ class TestTrainingLoop(unittest.TestCase):
             self.assertFalse((self.folder / name).exists(), name)
         # the real run is on the other side of the limit: its shortest file has room for the windows
         self.assertGreaterEqual(min(len(ids) for ids in self.data.values()), 50 * B + T + 1)
+
+    @unittest.skipIf(os.name == "nt", "Ctrl+C can only be sent to a process with a console of its own on Windows")
+    def test_ctrl_c_saves_at_the_next_step_and_the_run_continues_from_there(self):
+        # a run far too long to finish; PYTHONUNBUFFERED: every line arrives here when it is printed
+        args = ["--name", "ctrlc"] + ARGS + ["--max-iters", "2000"]
+        p = subprocess.Popen([sys.executable, "train.py", *args], cwd=self.folder, text=True, encoding="utf-8",
+                             errors="replace", env=dict(self.env, PYTHONUNBUFFERED="1"),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            first = []
+            for line in p.stdout:
+                first.append(line)
+                if line.startswith("step     0 |"):               # the first eval is printed: the loop is running
+                    p.send_signal(signal.SIGINT)                  # what Ctrl+C sends
+                    break
+            rest, err = p.communicate(timeout=120)
+        finally:
+            p.kill()
+        out = "".join(first) + rest
+        self.assertEqual(p.returncode, 0, err[-800:])
+        self.assertIn("Ctrl+C: saving and stopping at the next step", out)
+        stopped = re.search(r"stopped at step (\d+)/2000, continue with: train.py --name ctrlc --resume", out)
+        self.assertTrue(stopped, out[-400:])
+        at = int(stopped[1])
+        self.assertGreater(at, 0)                                 # the signal came after step 0 had started
+        self.assertLess(at, WARMUP, "this machine got past the warmup: the reference below only knows the warmup")
+        # the file holds the model after exactly that many steps
+        last = self.load("ctrlc_last.pt")
+        self.assertEqual((last["step"], last["train"]["max_iters"]), (at, 2000))
+        self.assert_same_weights(last["model"], self.trained_here(steps=at)[0])
+        log = json.loads((self.folder / "runs" / "ctrlc.json").read_text(encoding="utf-8"))
+        self.assertEqual([h["step"] for h in log["history"]], list(range(0, at, EVERY)))
+        # and a --resume starts there (its time is up at once, so it stops there again)
+        r = self.run_train(["--name", "ctrlc", "--resume", "--hours", "0"])
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertIn(f"resumed ctrlc_last.pt at step {at} | best val ", r.stdout)
+        self.assertIn(f"stopped at step {at}/2000", r.stdout)
 
 
 if __name__ == "__main__":
